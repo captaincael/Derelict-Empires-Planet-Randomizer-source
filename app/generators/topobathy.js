@@ -294,7 +294,7 @@ G.topobathy = {
   label: 'Topobathy', icon: '⛰', guide: true,
   glsl: LAYER, prepare, bind, specs, defaults, gradients: {LAND, BASIN, WATER},
   make: () => ({channels: {color: true, height: true, rough: true, emissive: false, clouds: false}, region: 'auto', params: defaults()}),
-  parts: {LIB, ELEV, thresholds, elevUniforms, MAXP},
+  parts: {LIB, ELEV, thresholds, elevUniforms, seedOff, MAXP},
   hint: 'Builds the elevation: continents, topography and bathymetry. Its region (Provinces) comes from what it makes: land, mountain, water, deep water, ice or lava.',
 };
 })();

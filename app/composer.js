@@ -373,6 +373,9 @@ class Composer {
     this.gl = gl;
     if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('This GPU can\'t render to float textures (EXT_color_buffer_float)');
     gl.getExtension('OES_texture_float_linear');
+    // textures made or changed between a layer's samplers and its draw (a generator's tables, made on first use) go
+    // through a unit no sampler uses: binding them on the active unit would swap out an input the layer just bound
+    this.scratchUnit = Math.min(gl.getParameter(gl.MAX_COMBINED_TEXTURE_IMAGE_UNITS), 32) - 1;
     this.progs = {};
     this.vbuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbuf);
@@ -389,7 +392,7 @@ class Composer {
   // ---------- GL plumbing ----------
   tex(w, h, fmt, data, opt = {}) {
     const gl = this.gl, t = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, t);
+    this.scratch(); gl.bindTexture(gl.TEXTURE_2D, t);
     const F = {rgba8: [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE], srgb8: [gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE], rgba16f: [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT], rgba32f: [gl.RGBA32F, gl.RGBA, gl.FLOAT]}[fmt];
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, F[0], w, h, 0, F[1], F[2], data || null);
@@ -401,6 +404,7 @@ class Composer {
     t.w = w; t.h = h; t.fmt = fmt;
     return t;
   }
+  scratch() { this.gl.activeTexture(this.gl.TEXTURE0 + this.scratchUnit); }
   free(t) { if (t && t !== this.zero && t !== this.white) this.gl.deleteTexture(t); }
   prog(key, fs) {
     if (this.progs[key]) return this.progs[key];
@@ -455,7 +459,7 @@ class Composer {
     const gl = this.gl, r = this.r(layer);
     this.free(r.img);
     const t = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, t);
+    this.scratch(); gl.bindTexture(gl.TEXTURE_2D, t);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
@@ -525,7 +529,7 @@ class Composer {
     const f = this.finals;
     this.finish(doc, this.acc, [f.base, f.normal, f.orm, f.emissive, f.clouds], w, h, geo, opt.normalGL);
     const gl = this.gl;
-    for (const t of Object.values(f)) { gl.bindTexture(gl.TEXTURE_2D, t); gl.generateMipmap(gl.TEXTURE_2D); }
+    this.scratch(); for (const t of Object.values(f)) { gl.bindTexture(gl.TEXTURE_2D, t); gl.generateMipmap(gl.TEXTURE_2D); }
   }
   clear(set, w, h, geo, doc) {
     this.use(this.prog('clear', CLEAR_FS));
@@ -698,9 +702,9 @@ class Composer {
     const t = this.tex(w, h, 'rgba8', null);
     this.use(this.prog('region', REGION_FS));
     const g = this.gl; this.sampler('sB', this.acc[1]);
-    g.bindTexture(g.TEXTURE_2D, this.acc[1]); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.NEAREST);
+    this.scratch(); g.bindTexture(g.TEXTURE_2D, this.acc[1]); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.NEAREST); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.NEAREST);
     this.draw([t], w, h, {fullW: w, fullH: h, offY: 0});
-    g.bindTexture(g.TEXTURE_2D, this.acc[1]); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
+    this.scratch(); g.bindTexture(g.TEXTURE_2D, this.acc[1]); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
     const px = this.readRGBA(t, 0, 0, w, h); this.free(t);
     const cls = new Uint8Array(w * h);
     for (let i = 0; i < w * h; i++) cls[i] = Math.min(5, px[i * 4]);

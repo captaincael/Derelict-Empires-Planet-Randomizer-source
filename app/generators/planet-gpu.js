@@ -62,7 +62,7 @@ vec4 curA( float latDeg ) { return texture( uCurA, vec2( ( latDeg + 90.0 ) / 181
 vec4 curB( float latDeg ) { return texture( uCurB, vec2( ( latDeg + 90.0 ) / 181.0 + 0.5 / 181.0, 0.5 ) ); }
 `;
 const CLIM_FS = CURVES + `
-uniform sampler2D uE, uO1, uO2; uniform float uPeakKm, uRainShadow, uMoist, uHydro, uAtmo;
+uniform sampler2D uE, uO1, uO2; uniform float uPeakKm, uRainShadow, uMoist, uHydro, uAtmo, uRegional; uniform vec3 uRegSeed;
 out vec4 o;
 void main() {
   vec2 uv = mapUV(); float latR = latOf( uv ), lat = latR * 180.0 / PI;
@@ -71,17 +71,25 @@ void main() {
   float near = texture( uO1, uv ).r, far = texture( uO2, uv ).r;
   // upwind along the parallel: the fluid the air crossed, and the highest ground it had to climb
   float u = A.a, dirx = u >= 0.0 ? -1.0 : 1.0, stepU = 2.0 / 360.0 / max( cos( latR ), 0.12 );
+  // three paths fanned 14 degrees apart (wind is never exactly zonal): one row alone gives stripes, as neighbouring rows
+  // see different mountains upwind
   float fetch = 0.0, ws = 0.0, barrier = 0.0;
-  for( int i = 1; i <= 14; ++i ) {
-    vec2 q = vec2( uv.x + dirx * stepU * float( i ), uv.y );
-    float w = pow( 0.78, float( i ) ); fetch += texture( uO1, q ).r * w; ws += w;
-    barrier = max( barrier, max( texture( uE, q ).r, 0.0 ) * uPeakKm * pow( 0.94, float( i ) ) ); }
+  for( int r = -1; r <= 1; ++r ) {
+    float bar = 0.0, dy = float( r ) * 0.25 * 2.0 * stepU * max( cos( latR ), 0.12 );
+    for( int i = 1; i <= 14; ++i ) {
+      vec2 q = vec2( uv.x + dirx * stepU * float( i ), clamp( uv.y + dy * float( i ), 0.0, 1.0 ) );
+      float w = pow( 0.78, float( i ) ); fetch += texture( uO1, q ).r * w; ws += w;
+      bar = max( bar, max( texture( uE, q ).r, 0.0 ) * uPeakKm * pow( 0.94, float( i ) ) ); }
+    barrier += bar / 3.0; }
   fetch /= ws;
   float wind = abs( u );
   float c = clamp( max( near, mix( near, fetch, 0.5 * wind ) ) + far * 0.12, 0.0, 1.0 );
   c = smoothstep( 0.0, 0.85, c );
   float shadow = smoothstep( 0.6, 3.0, barrier - km ) * uRainShadow * wind;
   float rh = mix( A.b, A.g, c ) - shadow * 0.25;
+  // regional wet and dry lands (the Sahara beside the monsoon coasts): broad noise on the sphere, so humidity isn't
+  // only latitude and coast; Earth's spread (spreadRH) then sets how far they run
+  rh += uRegional * 0.3 * fbm( sphereP( uv ) * 1.7 + uRegSeed, 3, 2.0, 0.5 ) * smoothstep( 0.0, 0.3, 1.0 - near );
   rh = clamp( rh * pow( max( uMoist, 0.0 ), 0.7 ) * uHydro, 0.03, 1.0 );
   float cl = clamp( B.b * ( 0.45 + 0.55 * rh / 0.72 ) + near * 0.06 - shadow * 0.2, 0.0, 1.0 ) * clamp( uHydro * 1.3, 0.0, 1.0 ) * uAtmo;
   o = vec4( A.r, rh, mix( B.g, B.r, c ), cl ); }`;
@@ -150,11 +158,13 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
 
 const COVER = COMMON + `
 uniform vec3 uSeedOff;
-uniform sampler2D uCovF, uCovG, uCovM, uCovK; uniform vec3 uCovT, uCovH;
+uniform sampler2D uCovF, uCovG, uCovM, uCovK, uCovK2; uniform vec3 uCovT, uCovH;
 uniform float uLife, uVegDensity, uVegHue, uVegSat, uVegBright, uSoilHue, uSoilSat, uSoilBright, uPatch, uRealism, uLandRough, uVivid, uBright, uSoilRock;
 vec2 tab( float T, float rh ) { return vec2( clamp( ( rh - uCovH.x ) / ( uCovH.y - uCovH.x ), 0.5 / uCovH.z, 1.0 - 0.5 / uCovH.z ),
                                             clamp( ( T - uCovT.x ) / ( uCovT.y - uCovT.x ), 0.5 / uCovT.z, 1.0 - 0.5 / uCovT.z ) ); }
 vec3 coverCol( float T, int i ) { return texture( uCovK, vec2( clamp( ( T - uCovT.x ) / ( uCovT.y - uCovT.x ), 0.5 / uCovT.z, 1.0 - 0.5 / uCovT.z ), ( float( i ) + 0.5 ) / 5.0 ) ).rgb; }
+// by temperature and humidity (TerraMesh: wet savanna green, dry steppe tan); t = tab( T, rh )
+vec3 coverColTH( vec2 t, int i ) { return texture( uCovK2, vec2( t.x, ( float( i ) + t.y ) / 5.0 ) ).rgb; }
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   float h = a.a, e = elevOfH( h );
   float aa = max( fwidth( h ) * 0.75, 1e-6 );
@@ -181,9 +191,9 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
   // Sentinel-2's medians take in dry seasons and bare fields; the climate's NDVI says how green its plants are:
   // the covers lean toward a canopy's colour (reflectance about 0.035, 0.075, 0.03) as far as NDVI says
   float gr = smoothstep( 0.2, 0.75, g.g ) * 0.75; const vec3 leaf = vec3( 0.21, 0.31, 0.19 );
-  vec3 cT = hueShift( mix( coverCol( T, 0 ), leaf * 0.85, gr ), uVegHue, uVegSat, uVegBright ), cW = hueShift( mix( coverCol( T, 1 ), leaf, gr ), uVegHue, uVegSat, uVegBright );
-  vec3 cG = hueShift( mix( coverCol( T, 2 ), leaf * 1.15, gr * 0.85 ), uVegHue, uVegSat, uVegBright );
-  vec3 cB = hueShift( mix( coverCol( T, 3 ), a.rgb, max( rock * 0.8, uSoilRock ) ), uSoilHue, uSoilSat, uSoilBright );   // bare ground: Earth's, or the planet's own rock
+  vec3 cT = hueShift( mix( coverColTH( t, 0 ), leaf * 0.85, gr ), uVegHue, uVegSat, uVegBright ), cW = hueShift( mix( coverColTH( t, 1 ), leaf, gr ), uVegHue, uVegSat, uVegBright );
+  vec3 cG = hueShift( mix( coverColTH( t, 2 ), leaf * 1.15, gr * 0.85 ), uVegHue, uVegSat, uVegBright );
+  vec3 cB = hueShift( mix( coverColTH( t, 3 ), a.rgb, max( rock * 0.8, uSoilRock ) ), uSoilHue, uSoilSat, uSoilBright );   // bare ground: Earth's, or the planet's own rock
   vec3 col = cT * w.x + cW * w.y + cG * w.z + cB * w.w + coverCol( T, 4 ) * snow;
   // the table's own mean colour (Sentinel-2 over Earth's land in that climate), where it applies
   float same = uLife * clamp( 1.0 - abs( uVegDensity - 1.0 ), 0.0, 1.0 ) * ( 1.0 - rock );
@@ -256,7 +266,7 @@ function detailTex(c) {
   if (c.planetDetail) return c.planetDetail;
   if (!detailReady) { c.planetGray = c.planetGray || c.tex(1, 1, 'rgba8', new Uint8Array([128, 128, 128, 255])); return c.planetGray; }
   const gl = c.gl, t = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, t);
+  c.scratch(); gl.bindTexture(gl.TEXTURE_2D, t);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, detailImg);
   gl.generateMipmap(gl.TEXTURE_2D);
@@ -270,7 +280,7 @@ function tables(c) {
   const T = M.coverTables();
   if (!T) return null;
   const mk = (w, h, data) => c.tex(w, h, 'rgba32f', data, {clampS: true});
-  return (c.planetTables = {F: mk(T.NH, T.NT, T.F), G: mk(T.NH, T.NT, T.G), M: mk(T.NH, T.NT, T.M), K: mk(T.NT, 5, T.K), t: T.t, h: T.h});
+  return (c.planetTables = {F: mk(T.NH, T.NT, T.F), G: mk(T.NH, T.NT, T.G), M: mk(T.NH, T.NT, T.M), K: mk(T.NT, 5, T.K), K2: mk(T.NH, T.NT * 5, T.K2), t: T.t, h: T.h});
 }
 const ELEV_KEYS = ['seed', 'plates', 'plateSpeed', 'landFraction', 'continentScale', 'continentWarp', 'coastRoughness', 'plateInfluence', 'plateWarp', 'tectonics',
   'lowlands', 'uplift', 'hills', 'hillScale', 'mountains', 'mountainWidth', 'ranges', 'rifts', 'plateaus', 'plateauSteps', 'shelfWidth', 'shelfDepth', 'slopeWidth',
@@ -340,6 +350,54 @@ function hypsoLut(c, P, st) {
   c.planetLuts.set(key, out);
   return out;
 }
+// Earth's spread of land humidity: the model's humidity varies too little at one latitude (WorldClim's land at 20-30
+// degrees runs from 0.2 to 0.8). For each row, the land within 5 degrees is ranked by humidity, and each place takes
+// the planet's median there plus Earth's quantile at its rank minus Earth's median (at the latitude with the same
+// place in the circulation). The model's ordering (coasts, fetch, rain shadows) stays; Moisture still moves the median.
+function spreadRH(c, P, F, cells) {
+  const s = P.humiditySpread ?? 1, Q = window.EARTH_PRIORS && window.EARTH_PRIORS.climate.rhQ;
+  if (!(s > 0) || !Q) return;
+  const C = c.readFloat(F.C, 0, 0, CW, CH), E = c.readFloat(F.E, 0, 0, EW, EH), fe = fluidE(P), dry = P.fluid === 'none';
+  const land = new Uint8Array(CW * CH);
+  for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) land[y * CW + x] = dry || E[((y * 2) * EW + x * 2) * 4] >= fe ? 1 : 0;
+  const qAt = (le, q) => {   // Earth's land humidity at |latitude| le, quantile q (0..1), interpolated between bins
+    const bq = Math.max(0, Math.min(Q.length - 1, le / 5 - 0.5)), b0 = Math.floor(bq), b1 = Math.min(Q.length - 1, b0 + 1), fb = bq - b0;
+    const row = (b) => { for (let k = 0; k < Q.length; k++) { const r = Q[Math.max(0, Math.min(Q.length - 1, b + (k % 2 ? -(k + 1) / 2 : k / 2)))]; if (r) return r; } return null; };
+    const at = (r) => { const t = q * 20, i = Math.min(19, Math.floor(t)); return r[i] + (r[i + 1] - r[i]) * (t - i); };
+    const r0 = row(b0), r1 = row(b1);
+    return at(r0) * (1 - fb) + at(r1) * fb;
+  };
+  const out = new Float32Array(CW * CH), half = Math.round(5 / (180 / CH));
+  for (let y = 0; y < CH; y++) {
+    const lat = 90 - (y + 0.5) * 180 / CH, le = M.earthLat(Math.abs(lat), cells || 3);
+    const vals = [];
+    for (let yy = Math.max(0, y - half); yy <= Math.min(CH - 1, y + half); yy++) {
+      if ((90 - (yy + 0.5) * 180 / CH) * lat < 0 && Math.abs(lat) > 3) continue;   // the same hemisphere
+      for (let x = 0; x < CW; x++) if (land[yy * CW + x]) vals.push(C[(yy * CW + x) * 4 + 1]);
+    }
+    if (vals.length < 24) { for (let x = 0; x < CW; x++) out[y * CW + x] = C[(y * CW + x) * 4 + 1]; continue; }
+    vals.sort((a, b) => a - b);
+    const med = vals[vals.length >> 1], e50 = qAt(le, 0.5);
+    for (let x = 0; x < CW; x++) {
+      const i = y * CW + x, v = C[i * 4 + 1];
+      if (!land[i]) { out[i] = v; continue; }
+      let lo = 0, hi = vals.length; while (lo < hi) { const m = (lo + hi) >> 1; if (vals[m] < v) lo = m + 1; else hi = m; }
+      let up = lo; while (up < vals.length && vals[up] === v) up++;
+      const q = Math.min(1, Math.max(0, ((lo + up) / 2) / vals.length));
+      out[i] = Math.max(0.02, Math.min(1.05, v + s * (med + (qAt(le, q) - e50) - v)));
+    }
+  }
+  // smooth the adjustment across rows (each row ranks its own window: neighbouring rows' medians differ a little)
+  const dl = new Float32Array(CW * CH);
+  for (let i = 0; i < CW * CH; i++) dl[i] = land[i] ? out[i] - C[i * 4 + 1] : 0;
+  for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) {
+    const i = y * CW + x; if (!land[i]) continue;
+    let s2 = 0, n = 0;
+    for (let dy = -3; dy <= 3; dy++) { const yy = y + dy; if (yy < 0 || yy >= CH) continue; for (let dx = -1; dx <= 1; dx++) { const j = yy * CW + ((x + dx + CW) % CW); if (land[j]) { const w = 1 - Math.abs(dy) / 4; s2 += dl[j] * w; n += w; } } }
+    C[i * 4 + 1] = Math.max(0.02, Math.min(1.05, C[i * 4 + 1] + s2 / n));
+  }
+  c.free(F.C); F.C = c.tex(CW, CH, 'rgba32f', C);
+}
 function blur(c, src, dst, tmp, W, H, rad) {
   const p = c.prog('planet:blur', K().HEAD + BLUR1_FS);
   c.use(p); c.sampler('s', src); c.u2f('dir', 1, 0); c.u1f('radDeg', rad); c.draw([tmp], W, H, {fullW: W, fullH: H, offY: 0});
@@ -368,12 +426,14 @@ function fields(c, doc, L) {
   const cv = M.curves(P);
   c.free(F.curA); c.free(F.curB);
   F.curA = c.tex(181, 1, 'rgba32f', cv.A, {clampS: true}); F.curB = c.tex(181, 1, 'rgba32f', cv.B, {clampS: true});
-  c.use(c.prog('planet:clim', K().HEAD + CLIM_FS));
+  c.use(c.prog('planet:clim', K().HEAD + K().NOISE + CLIM_FS));
+  { const sd = TB.seedOff((P.seed ?? 1) + 977); c.u3f('uRegSeed', sd.map(v => v * 0.37)); c.u1f('uRegional', P.regional ?? 1); }
   c.sampler('uE', F.E); c.sampler('uO1', F.O1); c.sampler('uO2', F.O2); c.sampler('uCurA', F.curA); c.sampler('uCurB', F.curB);
   c.u1f('uPeakKm', P.peakKm ?? 8.8); c.u1f('uRainShadow', P.rainShadow ?? 1); c.u1f('uMoist', P.moisture ?? 1);
   c.u1f('uHydro', {none: 0.3, liquid: 1, ice: 0.55, lava: 0.2}[P.fluid] ?? 1);
   c.u1f('uAtmo', Math.min(1, Math.max(0, (P.pressure ?? 1) / 0.05)));
   c.draw([F.C], CW, CH, {fullW: CW, fullH: CH, offY: 0});
+  spreadRH(c, P, F, cv.n);
   F.key = fk; F.st = st; F.lut = lut; F.cells = cv.n; F.tg = cv.tg;
   c.planetFields.set(id, F);
   return F;
@@ -407,7 +467,7 @@ const BINDS = {
   },
   planetCover(c, doc, L, F) {
     const P = common(c, doc, L, F), T = tables(c);
-    if (T) { c.sampler('uCovF', T.F); c.sampler('uCovG', T.G); c.sampler('uCovM', T.M); c.sampler('uCovK', T.K); c.u3f('uCovT', T.t); c.u3f('uCovH', T.h); }
+    if (T) { c.sampler('uCovF', T.F); c.sampler('uCovG', T.G); c.sampler('uCovM', T.M); c.sampler('uCovK', T.K); c.sampler('uCovK2', T.K2); c.u3f('uCovT', T.t); c.u3f('uCovH', T.h); }
     c.u1f('uLife', P.life === false ? 0 : 1); c.u1f('uVegDensity', P.vegDensity ?? 1); c.u1f('uVegHue', P.vegHue ?? 0); c.u1f('uVegSat', P.vegSat ?? 1); c.u1f('uVegBright', P.vegBright ?? 0);
     c.u1f('uSoilHue', P.soilHue ?? 0); c.u1f('uSoilSat', P.soilSat ?? 1); c.u1f('uSoilBright', P.soilBright ?? 0);
     c.u1f('uPatch', P.patchiness ?? 0.6); c.u1f('uRealism', P.realism ?? 0.3); c.u1f('uLandRough', P.landRough ?? 0.85); c.u1f('uVivid', P.vivid ?? 1.5); c.u1f('uSoilRock', P.soilRock ?? 0.15); c.u1f('uBright', P.brightness ?? 0.15);

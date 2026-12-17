@@ -49,6 +49,18 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     check(!!(await page.evaluate(() => window.EARTH_PRIORS && window.EARTH_PRIORS.cover.samples)), "the Earth priors are loaded");
     check((await page.evaluate(() => window.LAYERS.TEMPLATES)).includes("Planet: Earth-like"), "the presets are templates");
     check(await page.isVisible("#planetNew"), "the Generators row has the Planet button");
+
+    // ---- the first planet after startup: made from a template, it must composite as a recompose does (textures made
+    // during its first draw once swapped out an input the layer had bound: white land until something recomposed) ----
+    const landCol = () => page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], F = c.planetFields.get(id);
+      const E = c.readFloat(F.E, 0, 0, 512, 256), W = c.docW, H = c.docH, A = c.readFloat(c.acc[0], 0, 0, W, H); let s = [0, 0, 0], n = 0;
+      for (let y = 0; y < H; y += 4) for (let x = 0; x < W; x += 4) if (E[(Math.floor(y / H * 256) * 512 + Math.floor(x / W * 512)) * 4] > 0.02) { const j = (y * W + x) * 4; s[0] += A[j]; s[1] += A[j + 1]; s[2] += A[j + 2]; n++; }
+      return s.map((v) => v / n); });
+    await page.evaluate(() => window.LAYERS.newFromTemplate("Planet: Earth-like", 4242));
+    const c1 = await landCol();
+    await page.evaluate(() => window.LAYERS._debug.requestCompose(0));
+    const c2 = await landCol();
+    check(Math.max(...c1.map((v, i) => Math.abs(v - c2[i]))) < 0.01, `the first planet composites as a recompose does: land ${c1.map((v) => v.toFixed(3))} / ${c2.map((v) => v.toFixed(3))}`);
     check(!(await page.isVisible('[data-add="topobathy"]')), "Topobathy is folded into the Planet generator");
     const before = await page.evaluate(() => window.LAYERS.doc.layers.map((l) => l.type).join(","));
 
@@ -68,6 +80,13 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     check(s.meanT > 5 && s.meanT < 25, `a mean temperature like Earth's: ${s.meanT.toFixed(1)} C`);
     let z = await zonal();
     check(z.eq.T > z.mid.T + 10 && z.mid.T > z.pole.T + 10, `temperature falls with latitude: ${z.eq.T.toFixed(1)}, ${z.mid.T.toFixed(1)}, ${z.pole.T.toFixed(1)}`);
+    // Earth's land at 15-35 degrees runs from desert to forest (WorldClim: about a third below RH 0.35, a fifth above 0.65)
+    const spread = await page.evaluate(() => { const c = window.LAYERS.composer, d = window.LAYERS.doc, id = Object.keys(d.planets)[0], F = c.planetFields.get(id), P = d.planets[id];
+      const C = c.readFloat(F.C, 0, 0, 256, 128), E = c.readFloat(F.E, 0, 0, 512, 256); let n = 0, dry = 0, wet = 0;
+      for (let y = 0; y < 128; y++) { const lat = Math.abs(90 - (y + 0.5) * 180 / 128); if (lat < 15 || lat > 35) continue;
+        for (let x = 0; x < 256; x++) { if (E[((y * 2) * 512 + x * 2) * 4] < (P.fluidLevel ?? 0)) continue; const rh = C[(y * 256 + x) * 4 + 1]; n++; if (rh < 0.35) dry++; if (rh > 0.65) wet++; } }
+      return {dry: dry / n, wet: wet / n}; });
+    check(spread.dry > 0.12 && spread.wet > 0.08, `deserts and forests at 15-35 degrees: ${(spread.dry * 100).toFixed(0)}% of land below RH 0.35, ${(spread.wet * 100).toFixed(0)}% above 0.65`);
     check(z.sub.rh < z.eq.rh - 0.05 && z.sub.rh < z.mid.rh - 0.05, `the subtropics are drier (land humidity): eq ${z.eq.rh.toFixed(2)}, 18-32 ${z.sub.rh.toFixed(2)}, 45-60 ${z.mid.rh.toFixed(2)}`);
     let rows = await regions();
     const polar = rows.slice(0, 6).reduce((a, r) => a + r[4], 0) / 6, eqIce = rows.slice(58, 70).reduce((a, r) => a + r[4], 0) / 12;

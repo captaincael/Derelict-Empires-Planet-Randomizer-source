@@ -47,6 +47,7 @@ python build_priors.py        # -> app/data/earth-priors.js, out/cover_rgb.png (
   - Humidity near coasts and in interiors.
   - Solar radiation and wind.
   - Temperature against distance inland.
+  - The spread of land humidity in each 5° band (`rhQ`, 21 quantiles). The generator gives each planet Earth's spread around its own median.
   - The lapse rate: −4.07 °C/km, fitted from TerraMesh's DEM against WorldClim.
 - **relief:**
   - Land hypsometry for the whole world (`mountains.py`): GEBCO's lowlands outside GMBA's ranges, plus every GMBA range's area spread from its low point to its high point. That spread follows how GEBCO's own ranges fill theirs. The North Atlantic window's curve is kept as `hypsoLandNorthAtlantic`.
@@ -63,6 +64,6 @@ python build_priors.py        # -> app/data/earth-priors.js, out/cover_rgb.png (
 - **cover:** a 16 × 16 table over mean annual temperature (−24..32 °C) and relative humidity (0.2..1.0). For each climate it holds:
   - the share of each cover (trees, wetland, grass, bare, snow), with Esri crops and rangeland counted as grass, and built-up land as bare;
   - NDVI and the land's mean Sentinel-2 colour.
-  It also holds each cover's colour by temperature. Climates with no samples (65 of 256 cells) are filled from their neighbours.
+  It also holds each cover's colour by temperature, and by temperature and humidity (`coverRgbTH`). Where a cell has few pixels, it leans on its temperature's colour. Climates with no samples (65 of 256 cells) are filled from their neighbours.
 
 `node test/priors.js` (part of `npm test`) checks that the priors load and still say what Earth says. For example: warm and wet is forest, hot and dry is bare, the subtropical interiors are dry, and the lapse rate is plausible.

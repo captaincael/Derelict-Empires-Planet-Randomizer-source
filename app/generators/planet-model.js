@@ -35,7 +35,7 @@ function defaults() {
     // atmosphere
     pressure: 1, greenhouse: 33, heatTransport: 1, cloudCover: 0.36, cloudScale: 2.6, cloudStretch: 1.5, cloudSwirl: 1.5, cloudSharp: 1,
     // climate
-    tempOffset: 0, moisture: 1, rainShadow: 1, seasonality: 1, lapse: E ? E.climate.lapse : -5.5,
+    tempOffset: 0, moisture: 1, rainShadow: 1, humiditySpread: 1, regional: 1, seasonality: 1, lapse: E ? E.climate.lapse : -5.5,
     // life
     life: true, vegDensity: 1, vegHue: 0, vegSat: 1, vegBright: 0, patchiness: 0.6, realism: 0.2, vivid: 1.5, brightness: 0.15,
     // ice
@@ -208,9 +208,15 @@ function coverTables() {
     M.set([c.rgb[i * 3], c.rgb[i * 3 + 1], c.rgb[i * 3 + 2], 1], o);
   }
   for (let t = 0; t < NT; t++) for (let k = 0; k < 5; k++) { const i = (t * 5 + k) * 3; K.set([c.coverRgb[i], c.coverRgb[i + 1], c.coverRgb[i + 2], 1], (k * NT + t) * 4); }   // x = T, y = cover
-  return {F, G, M, K, NT, NH, t: c.t, h: c.h};
+  // each cover's colour by temperature and humidity: x = humidity, y = cover * NT + temperature (5 blocks)
+  const K2 = new Float32Array(NH * NT * 5 * 4), src = c.coverRgbTH;
+  for (let t = 0; t < NT; t++) for (let h = 0; h < NH; h++) for (let k = 0; k < 5; k++) {
+    const i = ((t * NH + h) * 5 + k) * 3;
+    K2.set(src ? [src[i], src[i + 1], src[i + 2], 1] : [c.coverRgb[(t * 5 + k) * 3], c.coverRgb[(t * 5 + k) * 3 + 1], c.coverRgb[(t * 5 + k) * 3 + 2], 1], ((k * NT + t) * NH + h) * 4);
+  }
+  return {F, G, M, K, K2, NT, NH, t: c.t, h: c.h};
 }
 
-window.PLANET_MODEL = {defaults, PRESETS, PRESET_NAMES, fromPreset, randomize, curves, coverTables, cellsOf, globalT, contrast, insolation, profile, earthFit, COLOUR_ONLY,
+window.PLANET_MODEL = {defaults, PRESETS, PRESET_NAMES, fromPreset, randomize, curves, coverTables, cellsOf, earthLat, globalT, contrast, insolation, profile, earthFit, COLOUR_ONLY,
   gradients: {ROCK, BASIN, WATER, ICEW, LAVA}, hasPriors: !!E};
 })();

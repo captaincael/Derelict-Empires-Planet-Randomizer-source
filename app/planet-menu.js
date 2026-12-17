@@ -93,6 +93,8 @@ const TABS = [
     R('tempOffset', 'Temperature offset (°C)', -80, 120, 0.5, 'Added everywhere'),
     R('moisture', 'Moisture', 0, 2, 0.01, 'Scales the humidity WorldClim gives each place (coastal and interior, by latitude)'),
     R('rainShadow', 'Rain shadow', 0, 2, 0.01, 'How dry the land is downwind of mountains'),
+    R('regional', 'Regional wet and dry', 0, 2, 0.01, 'Broad wet and dry regions that cut across the latitude bands (Earth: the Sahara beside the monsoon coasts)'),
+    R('humiditySpread', 'Wet and dry regions', 0, 1.5, 0.01, 'How far the land runs from desert to rainforest at one latitude. 1: Earth\'s spread (WorldClim), around the planet\'s own humidity; 0: the climate model alone'),
     R('seasonality', 'Seasonality', 0, 3, 0.01, 'Scales the seasonal range (with the tilt): it decides where ice lasts the summer'),
     R('lapse', 'Lapse rate (°C/km)', -12, 0, 0.05, 'Cooling with height. TerraMesh\'s patches against WorldClim give Earth about -4.1'),
     N('The climate: temperature from the starlight, greenhouse and tilt (fitted to WorldClim\'s land temperatures), humidity from WorldClim by latitude, the circulation cells, how much fluid is upwind, and rain shadows.'),

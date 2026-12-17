@@ -30,9 +30,14 @@ def fill(a, valid, iters=400):
     for _ in range(iters):
         s = np.zeros_like(a); n = np.zeros(v.shape)
         for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            s += np.roll(np.roll(a * v.reshape(v.shape + (1,) * (a.ndim - 2)), dy, 0), dx, 1)
-            n += np.roll(np.roll(v, dy, 0), dx, 1)
-        # no wrap: kill the rolled-in edges
+            ss = np.roll(np.roll(a * v.reshape(v.shape + (1,) * (a.ndim - 2)), dy, 0), dx, 1)
+            nn = np.roll(np.roll(v, dy, 0), dx, 1)
+            # no wrap: the rolled-in edge (hottest next to coldest, wettest next to driest) gives nothing
+            if dy == 1: ss[0] = 0; nn[0] = 0
+            if dy == -1: ss[-1] = 0; nn[-1] = 0
+            if dx == 1: ss[:, 0] = 0; nn[:, 0] = 0
+            if dx == -1: ss[:, -1] = 0; nn[:, -1] = 0
+            s += ss; n += nn
         new = s / np.maximum(n, 1e-9).reshape(n.shape + (1,) * (a.ndim - 2))
         upd = (~valid) & (n > 0)
         a[upd] = new[upd]
@@ -44,6 +49,15 @@ def main():
     C = np.load(os.path.join(OUT, 'climate_annual.npz'))
     S = np.load(os.path.join(OUT, 'terramesh_samples.npz'))
     cs = json.load(open(os.path.join(OUT, 'climate_stats.json')))
+    # the spread of land humidity within each 5 degree band of |latitude| (both hemispheres): 21 quantiles. Earth's land
+    # runs from desert to rainforest at one latitude (the Sahara and India's monsoon coasts); the generator gives its
+    # planets this spread around their own median
+    la_ = 90 - (np.arange(C['rh'].shape[0]) + 0.5) / 12
+    rhQ = []
+    for b in range(0, 90, 5):
+        rows = (np.abs(la_) >= b) & (np.abs(la_) < b + 5)
+        v = C['rh'][rows]; v = v[np.isfinite(v)]
+        rhQ.append(r(np.quantile(v, np.linspace(0, 1, 21)), 3) if v.size > 500 else None)
     gs = json.load(open(os.path.join(OUT, 'gebco_stats.json')))
     ms = json.load(open(os.path.join(OUT, 'mountain_stats.json')))   # mountains.py: GMBA, the world's land hypsometry
     lat, lon = S['lat'], S['lon']
@@ -97,6 +111,15 @@ def main():
         if v.any():
             idx = np.arange(NT)
             for ch in range(3): CC[:, k, ch] = np.interp(idx, idx[v], CC[v, k, ch])
+    # and by temperature and humidity: wet savanna is green, dry steppe tan. Each cell leans on its temperature's
+    # colour (CC) where it has few pixels (K0 of them count as much as the cell's own)
+    K0 = 2e5
+    CH2 = np.zeros((NT, NH, 5, 3)); CN2 = np.zeros((NT, NH, 5))
+    for i in np.where(good)[0]:
+        for c, k in MAP.items():
+            if rgbN[i, c] > 0 and np.all(np.isfinite(rgbC[i, c])):
+                CH2[ti[i], hi[i], k] += rgbC[i, c] * rgbN[i, c]; CN2[ti[i], hi[i], k] += rgbN[i, c]
+    CH2 = (CH2 + CC[:, None] * K0) / (CN2 + K0)[..., None]
     # bare share by slope: steep land is rock
     sl = S['slope']; sb = [0, 2, 5, 10, 15, 20, 30, 90]; bare_by_slope = []
     for j in range(len(sb) - 1):
@@ -112,7 +135,7 @@ def main():
             'trange': cs['trange'], 'trangeCoastal': cs['trangeCoastal'], 'trangeInterior': cs['trangeInterior'],
             'rh': cs['rh'], 'rhCoastal': cs['rhCoastal'], 'rhInterior': cs['rhInterior'], 'wind': cs['wind'], 'srad': cs['srad'],
             'distBins': cs['distBins'], 'belts': cs['belts'], 'rhByDist': cs['rhByDist'], 'trangeByDist': cs['trangeByDist'],
-            'landTmeanGlobal': cs['landTmeanGlobal'], 'lapse': r(lapse, 3),
+            'landTmeanGlobal': cs['landTmeanGlobal'], 'lapse': r(lapse, 3), 'rhQ': rhQ, 'rhQBins': 5,
         },
         'relief': dict({k: gs[k] for k in ['landFraction', 'hypsoSea', 'seaMean', 'shelfDistKm', 'shelfDepth', 'betaLand', 'betaSea',
                                             'gainLand', 'gainSea', 'slopePct', 'exemplarKmPerPx', 'exemplarAmpM']},
@@ -126,6 +149,7 @@ def main():
             'ndvi': r(ND.reshape(-1), 3),            # [t][h]
             'rgb': r(srgb(RGB).reshape(-1), 3),       # [t][h][rgb], sRGB
             'coverRgb': r(srgb(CC).reshape(-1), 3),   # [t][cover][rgb], sRGB
+            'coverRgbTH': r(srgb(CH2).reshape(-1), 3),   # [t][h][cover][rgb], sRGB
             'valid': valid.astype(int).reshape(-1).tolist(),
             'bareBySlope': {'bins': sb, 'bare': r(bare_by_slope, 3)},
         },
