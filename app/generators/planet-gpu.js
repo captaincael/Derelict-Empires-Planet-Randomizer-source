@@ -33,15 +33,16 @@ const fluidH = P => (P.datum ?? 0.5) + ((P.fluidLevel ?? 0) > 0 ? (P.fluidLevel 
 // ---------- GLSL ----------
 const HYPSO = `
 uniform sampler2D uLut; uniform float uHypso;
+// after topoElev (it sets gMtn): lowland and mountain ground each take Earth's heights for their own kind of land
 float hypso( float e ) {
   if( uHypso <= 0.0 ) return e;
-  vec2 t = texture( uLut, vec2( clamp( abs( e ), 0.0, 1.0 ) * 255.0 / 256.0 + 0.5 / 256.0, 0.5 ) ).rg;
-  return mix( e, e >= 0.0 ? t.r : -t.g, uHypso ); }
+  vec3 t = texture( uLut, vec2( clamp( abs( e ), 0.0, 1.0 ) * 255.0 / 256.0 + 0.5 / 256.0, 0.5 ) ).rgb;
+  return mix( e, e >= 0.0 ? mix( t.r, t.b, gMtn ) : -t.g, uHypso ); }
 `;
 const E_FS = `
 out vec4 o;
 void main() { vec2 uv = mapUV(); vec3 P = sphereP( uv ); Plates pl = plates( P ); float cs = topoCs( uv, P, pl ); float e0 = topoElev( P, pl, cs );
-  o = vec4( hypso( e0 ), cs, e0, 1.0 ); }`;
+  o = vec4( hypso( e0 ), cs, e0, gMtn ); }`;
 const WET_FS = `
 uniform sampler2D uE; uniform float uFluidE, uFluidOn; out vec4 o;
 void main() { float e = texture( uE, mapUV() ).r; float w = uFluidOn > 0.5 ? smoothstep( uFluidE + 0.01, uFluidE - 0.01, e ) : 0.0; o = vec4( w, w, w, 1.0 ); }`;
@@ -127,14 +128,15 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
   float cs = topoCs( uv, P, pl );
   float e = hypso( topoElev( P, pl, cs ) );
   // Earth's relief: more of it in high ground, a little on the plains and the seabed
-  if( uDetail > 0.0 ) e += uDetail * earthDetail( P ) * ( e > 0.0 ? 0.05 + 0.3 * smoothstep( 0.04, 0.5, e ) : 0.03 );
+  // mountain ground is rugged whatever its height (GMBA's mountains are defined by ruggedness)
+  if( uDetail > 0.0 ) e += uDetail * earthDetail( P ) * ( e > 0.0 ? 0.05 + 0.3 * max( smoothstep( 0.04, 0.5, e ), 0.6 * gMtn * smoothstep( 0.0, 0.03, e ) ) : 0.03 );
   if( uCraters > 0.0 ) e += uCraters * ( craterField( P * uCrScale + uSeedOff ) - 0.5 ) * 0.35;
   e = clamp( e, -1.0, 1.0 );
   float h = uDatum + ( e > 0.0 ? e * uLandRelief : e * uSeaDepth );
   float aa = max( fwidth( e ) * 0.75, 1e-5 ), up = smoothstep( -aa, aa, e );
   vec3 col = mix( basinGrad( max( -e, 0.0 ) ), gradient( max( e, 0.0 ) ), up );
   float ro = mix( uBasinRough, uLandRough, up );
-  gRegion = e >= uMountLine ? 1.0 : 0.0;
+  gRegion = gMtn > 0.5 && e > 0.0 ? 1.0 : 0.0;   // mountain ground, as the generator made it (Provinces)
   if( uPView == 1 ) { col = vec3( e * 0.5 + 0.5 ); if( e < uFluidE && uFluid > 0.5 ) col *= vec3( 0.55, 0.75, 1.0 ); }
   if( uPView == 2 ) col = cs >= 0.0 ? mix( vec3( 0.25, 0.2, 0.1 ), vec3( 1.0, 0.85, 0.4 ), clamp( cs, 0.0, 1.0 ) ) : mix( vec3( 0.1, 0.2, 0.3 ), vec3( 0.05, 0.25, 0.9 ), clamp( -cs, 0.0, 1.0 ) );
   if( uPView == 3 ) { float conv = clamp( pl.conv * 1.5, -1.0, 1.0 );
@@ -166,7 +168,8 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
   vec3 veg = f.rgb * vf; float vs = veg.r + veg.g + veg.b, room = max( 1.0 - snow, 0.0 );
   if( vs > room ) { veg *= room / vs; vs = room; }
   // steep and high ground is rock
-  float slope = slopeAt( uv ), rock = clamp( smoothstep( 0.5, 1.6, slope ) * 0.85 + smoothstep( 0.45, 0.9, e ) * 0.5, 0.0, 1.0 );
+  float mg = texture( uE, uv ).a * smoothstep( 0.0, 0.08, e );   // mountain ground: bare rock shows through
+  float slope = slopeAt( uv ), rock = clamp( smoothstep( 0.5, 1.6, slope ) * 0.85 + smoothstep( 0.45, 0.9, e ) * 0.5 + mg * 0.3, 0.0, 1.0 );
   veg *= 1.0 - rock; vs = veg.r + veg.g + veg.b;
   float bare = max( 1.0 - snow - vs, 0.0 );
   // patches: each cover comes and goes with its own noise
@@ -273,29 +276,48 @@ const ELEV_KEYS = ['seed', 'plates', 'plateSpeed', 'landFraction', 'continentSca
   'lowlands', 'uplift', 'hills', 'hillScale', 'mountains', 'mountainWidth', 'ranges', 'rifts', 'plateaus', 'plateauSteps', 'shelfWidth', 'shelfDepth', 'slopeWidth',
   'abyssDepth', 'abyssHills', 'ridges', 'trenches', 'seamounts'];
 const progE = c => c.prog('planet:E', K().HEAD + K().NOISE + TB.LIB + TB.ELEV + HYPSO + E_FS);
-function elevDraw(c, P, st, guideL, lut, hyp, W, H, t) {
+function elevDraw(c, EP, st, guideL, lut, hyp, W, H, t) {   // EP: elevParams(P) (tectonics applied once)
   c.use(progE(c));
-  TB.elevUniforms(c, elevParams(P), st, guideL);
+  TB.elevUniforms(c, EP, st, guideL);
   c.sampler('uLut', lut || c.zero); c.u1f('uHypso', hyp);
   c.draw([t], W, H, {fullW: W, fullH: H, offY: 0});
 }
-// the hypsometry: this planet's elevations (unguided, 256 x 128) -> GEBCO's at the same area quantile
+// The hypsometry: this planet's elevations (unguided, 256 x 128) -> Earth's at the same area quantile, lowland and
+// mountain ground apart (GMBA: a quarter of Earth's ice-free land is mountains, with their own heights). First the
+// interior ranges' gate is found that gives the planet its share of mountain ground (the 'mountainShare' setting).
+const MTN = () => (window.EARTH_PRIORS && window.EARTH_PRIORS.mountains) || null;
 function hypsoLut(c, P, st) {
-  const key = JSON.stringify(ELEV_KEYS.map(k => P[k]));
+  const key = JSON.stringify(ELEV_KEYS.map(k => P[k]).concat([P.mountainShare]));
   c.planetLuts = c.planetLuts || new Map();
   if (c.planetLuts.has(key)) return c.planetLuts.get(key);
   const W = 256, H = 128, t = c.tex(W, H, 'rgba32f', null, {nearest: true});
-  elevDraw(c, P, st, null, null, 0, W, H, t);
-  const f = c.readFloat(t, 0, 0, W, H); c.free(t);
-  const land = [], sea = [];
-  for (let y = 0; y < H; y++) { const w = Math.cos(((y + 0.5) / H - 0.5) * Math.PI); for (let x = 0; x < W; x++) { const e = f[(y * W + x) * 4]; (e >= 0 ? land : sea).push([Math.abs(e), w]); } }
-  const E = window.EARTH_PRIORS, lut = new Float32Array(256 * 4);
-  const curve = (arr, ref) => {   // e (0..1) -> the reference elevation at its quantile, normalised to the reference's top
+  const measure = (gate) => {
+    elevDraw(c, Object.assign({}, P, {rangeGate: gate}), st, null, null, 0, W, H, t);
+    const f = c.readFloat(t, 0, 0, W, H);
+    let L = 0, Mt = 0;
+    for (let y = 0; y < H; y++) { const w = Math.cos(((y + 0.5) / H - 0.5) * Math.PI); for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; if (f[i] >= 0) { L += w; if (f[i + 3] > 0.5) Mt += w; } } }
+    return {f, share: L ? Mt / L : 0};
+  };
+  const target = P.mountainShare ?? (MTN() ? MTN().share : 0.25);
+  // the gate: high = fewer ranges; the share falls as it rises (a negative share: Topobathy's fixed gate)
+  let lo = -0.5, hi = 1.2, gate = 0.55, m = measure(target < 0 ? gate : hi);
+  if (target < 0) { /* as it was */ }
+  else if (m.share >= target || !((P.ranges ?? 0.3) > 0)) gate = (P.ranges ?? 0.3) > 0 ? hi : 0.55;   // belts alone reach it (or there are no ranges)
+  else {
+    for (let i = 0; i < 9; i++) { gate = (lo + hi) / 2; m = measure(gate); if (m.share > target) lo = gate; else hi = gate; }
+    gate = (lo + hi) / 2; m = measure(gate);
+  }
+  const f = m.f; c.free(t);
+  const low = [], mtn = [], sea = [];
+  for (let y = 0; y < H; y++) { const w = Math.cos(((y + 0.5) / H - 0.5) * Math.PI); for (let x = 0; x < W; x++) { const i = (y * W + x) * 4, e = f[i]; (e < 0 ? sea : f[i + 3] > 0.5 ? mtn : low).push([Math.abs(e), w]); } }
+  const E = window.EARTH_PRIORS, lut = new Float32Array(256 * 4), Mp = MTN();
+  const TOP = E ? E.relief.hypsoLand[E.relief.hypsoLand.length - 1] : 1;
+  const curve = (arr, ref, top0) => {   // e (0..1) -> the reference elevation at its quantile, normalised to the top
     const out = new Float32Array(256);
     if (!arr.length || !ref) { for (let i = 0; i < 256; i++) out[i] = i / 255; return out; }
     arr.sort((a, b) => a[0] - b[0]);
     let tot = 0; for (const v of arr) tot += v[1];
-    const top = ref[ref.length - 1] || 1, emax = Math.max(arr[arr.length - 1][0], 1e-3);
+    const top = top0 || ref[ref.length - 1] || 1, emax = Math.max(arr[arr.length - 1][0], 1e-3);
     let j = 0, acc = 0;
     for (let i = 0; i < 256; i++) {
       const e = i / 255 * emax;
@@ -308,12 +330,15 @@ function hypsoLut(c, P, st) {
     for (let i = 0; i < 256; i++) { const e = i / 255, x = Math.min(255, e / emax * 255), x0 = Math.floor(x), x1 = Math.min(255, x0 + 1); o2[i] = e > emax ? out[255] + (e - emax) : out[x0] + (out[x1] - out[x0]) * (x - x0); }
     return o2;
   };
-  const L = curve(land, E && E.relief.hypsoLand), S = curve(sea, E && E.relief.hypsoSea);
-  for (let i = 0; i < 256; i++) lut.set([L[i], S[i], 0, 1], i * 4);
+  // without the mountain priors (or mountain ground), the world's land curve for all of it
+  const Lc = curve(Mp && mtn.length ? low : low.concat(mtn), Mp && mtn.length ? Mp.hypsoLowland : E && E.relief.hypsoLand, TOP);
+  const Mc = Mp && mtn.length ? curve(mtn, Mp.hypsoMountain, TOP) : Lc, S = curve(sea, E && E.relief.hypsoSea);
+  for (let i = 0; i < 256; i++) lut.set([Lc[i], S[i], Mc[i], 1], i * 4);
   const tex = c.tex(256, 1, 'rgba32f', lut, {clampS: true});
-  if (c.planetLuts.size > 24) { for (const t2 of c.planetLuts.values()) c.free(t2); c.planetLuts.clear(); }
-  c.planetLuts.set(key, tex);
-  return tex;
+  if (c.planetLuts.size > 24) { for (const v of c.planetLuts.values()) c.free(v.tex); c.planetLuts.clear(); }
+  const out = {tex, gate, share: m.share};
+  c.planetLuts.set(key, out);
+  return out;
 }
 function blur(c, src, dst, tmp, W, H, rad) {
   const p = c.prog('planet:blur', K().HEAD + BLUR1_FS);
@@ -329,10 +354,12 @@ function fields(c, doc, L) {
   c.planetFields = c.planetFields || new Map();
   const old = c.planetFields.get(id);
   if (old && old.key === fk) return old;
-  const EP = elevParams(P), st = TB.thresholds(c, EP), lut = hypsoLut(c, EP, st);
+  const EP = elevParams(P), st = TB.thresholds(c, EP), hl = hypsoLut(c, EP, st), lut = hl.tex;
+  EP.rangeGate = hl.gate;
   const F = old || {E: c.tex(EW, EH, 'rgba32f', null), wet: c.tex(CW, CH, 'rgba16f', null), O1: c.tex(CW, CH, 'rgba16f', null), O2: c.tex(CW, CH, 'rgba16f', null),
     tmp: c.tex(CW, CH, 'rgba16f', null), C: c.tex(CW, CH, 'rgba32f', null), curA: null, curB: null};
-  elevDraw(c, P, st, tl, lut, P.hypsometry ?? 0.6, EW, EH, F.E);
+  elevDraw(c, EP, st, tl, lut, P.hypsometry ?? 0.6, EW, EH, F.E);
+  F.gate = hl.gate;
   c.use(c.prog('planet:wet', K().HEAD + WET_FS));
   c.sampler('uE', F.E); c.u1f('uFluidE', fluidE(P)); c.u1f('uFluidOn', P.fluid === 'none' ? 0 : 1);
   c.draw([F.wet], CW, CH, {fullW: CW, fullH: CH, offY: 0});
@@ -369,7 +396,7 @@ const hex3 = h => K().hex3(h);
 const BINDS = {
   planetTerrain(c, doc, L, F) {
     const P = planetOf(doc, L);
-    TB.elevUniforms(c, elevParams(P), F.st, L);
+    TB.elevUniforms(c, Object.assign(elevParams(P), {rangeGate: F.gate}), F.st, L);
     common(c, doc, L, F);
     c.sampler('uLut', F.lut); c.u1f('uHypso', P.hypsometry ?? 0.6);
     c.sampler('uEx', detailTex(c)); c.u1f('uExScale', (P.radiusKm ?? 6371) / 107 / Math.max(P.detailScale ?? 1, 0.05)); c.u1f('uDetail', P.earthDetail ?? 0.5);
@@ -440,19 +467,19 @@ function stats(c, doc, id) {
   if (!F || !P) return null;
   const C = c.readFloat(F.C, 0, 0, CW, CH), Ev = c.readFloat(F.E, 0, 0, EW, EH);
   const fe = fluidE(P), wetOn = P.fluid !== 'none';
-  let tot = 0, land = 0, T = 0, Tl = 0, ice = 0, rhL = 0, cold = 0, hot = 0;
+  let tot = 0, land = 0, T = 0, Tl = 0, ice = 0, rhL = 0, cold = 0, hot = 0, mtn = 0;
   for (let y = 0; y < CH; y++) {
     const w = Math.cos(((y + 0.5) / CH - 0.5) * Math.PI);
     for (let x = 0; x < CW; x++) {
       const i = (y * CW + x) * 4, e = Ev[((y * 2) * EW + x * 2) * 4], wet = wetOn && e < fe;
       const t = C[i] + (wet ? 0 : (P.lapse ?? -5.5) * Math.max(e, 0) * (P.peakKm ?? 8.8)), tr = C[i + 2];
       tot += w; T += t * w;
-      if (!wet) { land += w; Tl += t * w; rhL += C[i + 1] * w; if (P.polarIce !== false && t + tr * 0.25 < (P.iceLine ?? -3) && C[i + 1] > 0.075) ice += w; }
+      if (!wet) { land += w; Tl += t * w; if (e > 0 && Ev[((y * 2) * EW + x * 2) * 4 + 3] > 0.5) mtn += w; rhL += C[i + 1] * w; if (P.polarIce !== false && t + tr * 0.25 < (P.iceLine ?? -3) && C[i + 1] > 0.075) ice += w; }
       else if (P.seaIce !== false && P.fluid === 'liquid' && t < (P.seaIceT ?? -8)) ice += w;
       if (t < -20) cold += w; if (t > 30) hot += w;
     }
   }
-  return {land: land / tot, meanT: T / tot, landT: land ? Tl / land : 0, landRH: land ? rhL / land : 0, ice: ice / tot, cells: F.cells, tg: F.tg};
+  return {land: land / tot, meanT: T / tot, landT: land ? Tl / land : 0, landRH: land ? rhL / land : 0, ice: ice / tot, mountains: land ? mtn / land : 0, cells: F.cells, tg: F.tg};
 }
 
 if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)

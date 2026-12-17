@@ -16,6 +16,8 @@ The data lives outside the tool, in `PLANET_DATA` (default `C:/Users/caele/Derel
 | `Climate/wc2.1_5m_<var>/` | WorldClim 2.1, 5 arc-minute, monthly `tmax`, `tmin`, `vapr`, `srad`, `wind` (GeoTIFF) | Temperature by latitude and distance inland, seasonal range, relative humidity (vapr / saturation; there is no precipitation), the lapse rate |
 | `GEBCO/elevation/` | GEBCO 2026, 15 arc-second, netCDF3 (read with `scipy.io.netcdf_file`, not h5py) | Hypsometry, the relief's spectral slope, the continental shelf's profile, the detail patches |
 | `TerraMesh/val/` | TerraMesh val split, 81 tar shards of blosc zarr v2 (LULC, NDVI, DEM, S2L2A) | Which land cover goes with which climate, and what colour it is |
+| `mountain/GMBA_Inventory_v2.0_standard_basic (1)/` | GMBA Mountain Inventory v2.0, standard basic: 6,717 range outlines, each with its area and lowest and highest elevation (shapefile) | Where mountains are and how high: the mountain share of land, the world's land hypsometry, the ranges' sizes and shapes |
+| `mountain/color_etopo1_ice_low.jpg` | ETOPO1 shaded-relief picture (1200 × 600, colours and hillshade) | Not used: it holds colours, not heights |
 | `Soil/` | Empty | Not used |
 
 Known limits:
@@ -24,11 +26,12 @@ Known limits:
 
 ## Running
 
-You need Python 3 with numpy, scipy, h5py, numcodecs and Pillow. Run the scripts from this folder, in this order:
+You need Python 3 with numpy, scipy, h5py, numcodecs, pyshp and Pillow. Run the scripts from this folder, in this order:
 
 ```
 python worldclim.py           # -> out/climate_annual.npz (grids), out/climate_stats.json
 python gebco.py               # -> out/gebco_stats.json, app/data/earth-detail.png
+python mountains.py           # -> out/mountain_stats.json (after worldclim.py)
 python terramesh.py [workers] [first] [last]   # -> out/terramesh_samples.npz (the slow one; workers default to 12)
 python build_priors.py        # -> app/data/earth-priors.js, out/cover_rgb.png (the cover table as an image, to look at)
 ```
@@ -46,12 +49,17 @@ python build_priors.py        # -> app/data/earth-priors.js, out/cover_rgb.png (
   - Temperature against distance inland.
   - The lapse rate: −4.07 °C/km, fitted from TerraMesh's DEM against WorldClim.
 - **relief:**
-  - Land and sea hypsometry at 101 quantiles.
+  - Land hypsometry for the whole world (`mountains.py`): GEBCO's lowlands outside GMBA's ranges, plus every GMBA range's area spread from its low point to its high point. That spread follows how GEBCO's own ranges fill theirs. The North Atlantic window's curve is kept as `hypsoLandNorthAtlantic`.
+  - Sea hypsometry at 101 quantiles.
   - Mean height and mean depth.
   - fBm gains from the power spectrum (land 0.76, sea 0.52).
   - The shelf's depth by distance from the coast (the break at about 200 m).
   - Slope percentiles.
   - The detail atlas's scale.
+- **mountains:** GMBA.
+  - Mountains are 25.4% of ice-free land, also given by latitude.
+  - Separate mountain and lowland hypsometry (median 955 m against 242 m).
+  - Range areas, elongation (median 2.5 times a circle's perimeter), relief and peak heights.
 - **cover:** a 16 × 16 table over mean annual temperature (−24..32 °C) and relative humidity (0.2..1.0). For each climate it holds:
   - the share of each cover (trees, wetland, grass, bare, snow), with Esri crops and rangeland counted as grass, and built-up land as bare;
   - NDVI and the land's mean Sentinel-2 colour.

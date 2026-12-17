@@ -28,7 +28,7 @@ function defaults() {
     landFraction: 0.29, continentScale: 1.6, continentWarp: 0.6, coastRoughness: 0.5, plates: 12, plateInfluence: 0.5, plateWarp: 0.25, plateSpeed: 1, guideStrength: 0.6,
     // relief
     datum: 0.5, landRelief: 0.35, lowlands: 0.12, uplift: 0.35, hills: 0.35, hillScale: 8, mountains: 0.8, mountainWidth: 4, ranges: 0.3, rifts: 0.3,
-    plateaus: 0, plateauSteps: 6, mountainLine: 0.45, hypsometry: 0.6, earthDetail: 0.5, detailScale: 1, craters: 0, craterScale: 6, craterDepth: 0.6,
+    plateaus: 0, plateauSteps: 6, mountainShare: E && E.mountains ? E.mountains.share : 0.25, rangeChains: 1, hypsometry: 0.6, earthDetail: 0.5, detailScale: 1, craters: 0, craterScale: 6, craterDepth: 0.6,
     seaDepth: 0.3, shelfWidth: 0.12, shelfDepth: 0.08, slopeWidth: 0.12, abyssDepth: 0.65, abyssHills: 0.3, ridges: 0.6, trenches: 0.6, seamounts: 0.3,
     // oceans
     fluid: 'liquid', fluidLevel: 0, flatten: true, deepAt: 0.15, fluidGradient: WATER(), fluidRough: 0.15, fluidEmissive: '#d03a00', fluidGlow: 1,

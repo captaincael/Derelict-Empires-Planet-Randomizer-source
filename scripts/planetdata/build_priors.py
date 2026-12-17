@@ -3,7 +3,8 @@
 
   climate:  zonal land temperature, seasonal range, humidity (coastal and interior), wind; the lapse rate fitted from
             the TerraMesh patches' DEM against WorldClim
-  relief:   GEBCO hypsometry, spectral gains, the shelf profile, the exemplar atlas's scale
+  relief:   the world's land hypsometry (mountains.py), GEBCO's sea hypsometry, spectral gains, the shelf profile, the exemplar atlas's scale
+  mountains: GMBA: the share of land in mountains, mountain and lowland hypsometry, the ranges' sizes and relief
   cover:    a 16 x 16 table over (mean annual temperature, relative humidity): the share of each land cover
             (trees, wetland, grassland, bare, snow), NDVI, and the mean colour of the land (Sentinel-2, linear
             reflectance -> sRGB); and each cover's colour by temperature. Empty cells are filled from their
@@ -44,6 +45,7 @@ def main():
     S = np.load(os.path.join(OUT, 'terramesh_samples.npz'))
     cs = json.load(open(os.path.join(OUT, 'climate_stats.json')))
     gs = json.load(open(os.path.join(OUT, 'gebco_stats.json')))
+    ms = json.load(open(os.path.join(OUT, 'mountain_stats.json')))   # mountains.py: GMBA, the world's land hypsometry
     lat, lon = S['lat'], S['lon']
     ok = np.isfinite(lat) & np.isfinite(lon)
     row = np.clip(((90 - lat) * 12).astype(int), 0, 2159); col = np.clip(((lon + 180) * 12).astype(int), 0, 4319)
@@ -112,8 +114,12 @@ def main():
             'distBins': cs['distBins'], 'belts': cs['belts'], 'rhByDist': cs['rhByDist'], 'trangeByDist': cs['trangeByDist'],
             'landTmeanGlobal': cs['landTmeanGlobal'], 'lapse': r(lapse, 3),
         },
-        'relief': {k: gs[k] for k in ['landFraction', 'hypsoLand', 'hypsoSea', 'landMean', 'seaMean', 'shelfDistKm', 'shelfDepth', 'betaLand', 'betaSea',
-                                       'gainLand', 'gainSea', 'slopePct', 'exemplarKmPerPx', 'exemplarAmpM']},
+        'relief': dict({k: gs[k] for k in ['landFraction', 'hypsoSea', 'seaMean', 'shelfDistKm', 'shelfDepth', 'betaLand', 'betaSea',
+                                            'gainLand', 'gainSea', 'slopePct', 'exemplarKmPerPx', 'exemplarAmpM']},
+                       # land: the world's (GEBCO's lowlands + GMBA's ranges), not the North Atlantic window's
+                       hypsoLand=ms['hypsoLand'], landMean=ms['landMean'], hypsoLandNorthAtlantic=gs['hypsoLand']),
+        'mountains': {k: ms[k] for k in ['share', 'shareLat', 'shareLatBins', 'hypsoMountain', 'hypsoLowland', 'inRange',
+                                         'rangeAreaPct', 'rangeElongPct', 'reliefPct', 'peakPct', 'ranges']},
         'cover': {
             'covers': COVERS, 't': [T0, T1, NT], 'h': [H0, H1, NH], 'samples': int(use.sum()),
             'frac': r(F.reshape(-1), 3),            # [t][h][cover]

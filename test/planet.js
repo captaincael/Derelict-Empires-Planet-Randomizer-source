@@ -75,6 +75,27 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     const lapse = await page.evaluate(() => { const d = window.LAYERS.doc, P = d.planets[Object.keys(d.planets)[0]]; return P.lapse; });
     check(lapse < -3 && lapse > -7, "the lapse rate comes from the data: " + lapse);
 
+    // ---- mountains (GMBA): a quarter of the land is mountain ground, and it's high ----
+    const relief = () => page.evaluate(() => {
+      window.LAYERS.flush();
+      const c = window.LAYERS.composer, d = window.LAYERS.doc, id = Object.keys(d.planets)[0], P = d.planets[id], F = c.planetFields.get(id);
+      const E = c.readFloat(F.E, 0, 0, 512, 256), lo = [], mt = [];
+      for (let y = 0; y < 256; y++) { const w = Math.cos(((y + 0.5) / 256 - 0.5) * Math.PI); for (let x = 0; x < 512; x++) { const i = (y * 512 + x) * 4; if (E[i] > 0) (E[i + 3] > 0.5 ? mt : lo).push([E[i] * P.peakKm * 1000, w]); } }
+      const q = (a, p) => { a.sort((u, v) => u[0] - v[0]); let t = 0; for (const v of a) t += v[1]; let acc = 0; for (const v of a) { acc += v[1]; if (acc >= p * t) return v[0]; } return 0; };
+      return {target: P.mountainShare, lowMed: q(lo, 0.5), mtnMed: q(mt, 0.5), mtn90: q(mt, 0.9), all90: q(lo.concat(mt), 0.9), n: mt.length};
+    });
+    s = await stats(); let rf = await relief();
+    check(Math.abs(s.mountains - rf.target) < 0.06, `mountain ground is Earth's share of the land (GMBA ${(rf.target * 100).toFixed(0)}%): ${(s.mountains * 100).toFixed(1)}%`);
+    check(rf.mtnMed > 2 * rf.lowMed && rf.mtn90 > 1800, `mountains stand above the lowlands: median ${rf.mtnMed.toFixed(0)} m against ${rf.lowMed.toFixed(0)} m, 90% ${rf.mtn90.toFixed(0)} m`);
+    check(rf.all90 > 1000, `90% of the land below ${rf.all90.toFixed(0)} m (Earth's ice-free land, GEBCO + GMBA: 1279 m)`);
+    rows = await regions();
+    const mreg = rows.reduce((a, r) => a + r[1], 0) / rows.length;
+    check(mreg > 0.03, `Provinces gets mountain regions: ${(mreg * 100).toFixed(1)}% of the map`);
+    await setP({ mountainShare: 0.5 }); s = await stats();
+    check(Math.abs(s.mountains - 0.5) < 0.08, `a mountain share of 50% holds: ${(s.mountains * 100).toFixed(1)}%`);
+    await shot("01b-mountains-50");
+    await setP({ mountainShare: rf.target });
+
     // ---- the menu's settings ----
     await page.click('#pmTabs button[data-tab="Body"]');
     await setP({ tilt: 70 });

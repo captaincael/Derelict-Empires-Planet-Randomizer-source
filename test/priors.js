@@ -32,6 +32,11 @@ const cell = (T, h) => { const ti = Math.min(V.t[2] - 1, Math.floor((T - V.t[0])
 check(cell(25, 0.85)[0] > 0.5, "warm and wet is forest: " + cell(25, 0.85).map((v) => v.toFixed(2)));
 check(cell(27, 0.25)[3] > 0.3, "hot and dry is bare: " + cell(27, 0.25).map((v) => v.toFixed(2)));
 check(cell(-15, 0.85)[4] > 0.2, "cold and wet has snow: " + cell(-15, 0.85).map((v) => v.toFixed(2)));
+const Mt = E.mountains;
+check(Mt && Mt.share > 0.2 && Mt.share < 0.3, "GMBA: mountains are about a quarter of ice-free land: " + (Mt && Mt.share));
+check(Mt.hypsoMountain[50] > 2 * Mt.hypsoLowland[50] && Mt.hypsoMountain[100] > 8000, `mountain ground stands above the lowlands: median ${Mt.hypsoMountain[50]} m against ${Mt.hypsoLowland[50]} m, top ${Mt.hypsoMountain[100]} m`);
+check(R.hypsoLand[90] > R.hypsoLandNorthAtlantic[90] * 1.4, `the world's land is higher than the North Atlantic window's: 90% below ${R.hypsoLand[90]} m against ${R.hypsoLandNorthAtlantic[90]} m`);
+check(Mt.ranges > 5000 && Mt.rangeElongPct[2] > 1.5, Mt.ranges + " ranges, median elongation " + Mt.rangeElongPct[2]);
 check(fs.statSync(path.join(__dirname, "../app/data/earth-detail.png")).size > 100000, "the GEBCO detail atlas is there");
 // the model's curves
 require(path.join(__dirname, "../app/generators/planet-model.js"));

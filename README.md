@@ -45,14 +45,17 @@ Each generator is a module in `app/generators/` that registers a layer type (its
 One press makes five layers that share one set of settings (`doc.planets[id]`): **Terrain** (elevation, rock, the land guide), **Cover** (land cover), **Ocean**, **Ice** and **Clouds**. They stay ordinary layers: masks, opacity, painting over them, more layers on top.
 
 How it's built, on the GPU, from Earth's data (`scripts/planetdata/`, distilled into `app/data/earth-priors.js` and `app/data/earth-detail.png`):
-- **Elevation:** the Topobathy model below, then **hypsometry**: this planet's elevation quantiles mapped onto GEBCO's (Earth's share of shelves, plains, highlands), plus detail from 16 GEBCO patches (North Atlantic, 0.9 km/px) and craters.
+- **Elevation:** the Topobathy model below, then **hypsometry**: this planet's elevation quantiles mapped onto Earth's. Sea depths come from GEBCO. Land heights come from GEBCO's lowlands plus GMBA's 6,717 mountain ranges.
+  - **Mountain ground** (Relief tab) is a share of the land, 25% by default as on Earth per GMBA. The collision belts come first; then interior ranges, laid out as chains, until the share is met.
+  - Mountain ground takes Earth's mountain heights and the GEBCO detail at full strength, and shows bare rock. The rest of the land takes lowland heights. Provinces counts mountain ground as mountain.
+  - Detail comes from 16 GEBCO patches (0.9 km/px). Craters are optional.
 - **Climate:** annual sunlight by latitude for the tilt; a global temperature from the star's light, albedo and greenhouse; the equator-to-pole contrast from pressure and heat transport, fitted to WorldClim; circulation cells from the day length (Earth's 3; fast spinners more, slow ones 1) mapping each latitude to Earth's; humidity from WorldClim's coastal and interior profiles by distance to the sea and upwind fetch, minus rain shadows; lapse rate −4.1 °C/km (WorldClim on Earth's land).
 - **Cover:** TerraMesh (80,384 Sentinel-2 patches with Esri land cover and NDVI) as a table over temperature × humidity: shares of trees, wetland, grass, bare and snow, each with its Sentinel-2 colour; vividness, hue and patchiness on top. **Soil from rock colour** makes bare ground the rock's (Mars, moons) instead of Earth's.
 - **Ice** where it's cold enough and there is water to make it; **sea ice** from the sea's temperature; **clouds** in the circulation's bands.
 
 The data scripts run once, offline (Python 3 with numpy, scipy, h5py, numcodecs, Pillow; data in `PLANET_DATA`, default `C:\Users\caele\DerelictEmpires-PlanetaryData`): `worldclim.py`, `gebco.py`, `terramesh.py [workers]` (the slow one), then `build_priors.py`. Their outputs are checked in.
 
-Documents with a Topobathy layer open as a planet (Terrain + Ocean, the guide kept, hypsometry and detail off so it looks as it did).
+Documents with a Topobathy layer open as a planet (Terrain + Ocean, the guide kept; hypsometry, detail and chains off and the old fixed range gate, so it looks as it did).
 
 ### Topobathy (the Planet's terrain)
 The elevation model, no longer its own button. It builds the surface's elevation above and below a datum (the continents' edge), on the sphere:

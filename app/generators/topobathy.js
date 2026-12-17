@@ -52,7 +52,8 @@ float continentRaw( vec3 P, Plates pl ) { return fbm( contP( P ), 4, 2.0, 0.5 ) 
 const ELEV = `
 uniform float uThr, uNorm;   // land where continentRaw > uThr; uNorm scales it to about -1..1
 uniform sampler2D uGuide; uniform float uGuideK;
-uniform float uLowland, uUplift, uHills, uHillScale, uMount, uMountW, uRanges, uRifts, uPlat, uPlatSteps, uMountLine;
+uniform float uLowland, uUplift, uHills, uHillScale, uMount, uMountW, uRanges, uRifts, uPlat, uPlatSteps, uMountLine, uRangeGate, uRangeChains;
+float gMtn;   // set by topoElev: 1 in mountain ground (a collision belt or an interior range's footprint), 0 elsewhere
 uniform float uShelfW, uShelfD, uSlopeW, uAbyss, uAbyssHills, uRidges, uTrench, uSeamounts;
 float belt( float bd, float wDeg ) { float w = max( wDeg, 0.05 ) * PI / 180.0; return exp( -( bd * bd ) / ( w * w ) ); }
 // continentality: 0 at the coast, + inland, - out to sea (about -1..1)
@@ -67,14 +68,20 @@ float topoElev( vec3 P, Plates pl, float cs ) {
   float conv = clamp( pl.conv * 1.5, -1.0, 1.0 );
   float bm = belt( pl.bd, uMountW ), coll = bm * max( conv, 0.0 ), opening = max( -conv, 0.0 );
   float rd = ridged( p * 6.0, 8, 2.0, 0.5 );
-  float e;
+  float e; gMtn = 0.0;
   if( cs >= 0.0 ) {
     float inl = smoothstep( 0.0, max( uUplift, 0.01 ), cs ), coast = smoothstep( 0.0, 0.06, cs );
     e = inl * uLowland;
     e += uHills * 0.12 * ( 0.5 + 0.5 * fbm( p * uHillScale, 6, 2.0, 0.5 ) ) * ( 0.3 + 0.7 * inl ) * coast;
     e += uMount * coll * ( 0.35 + 0.65 * rd ) * coast * 0.9;
-    float rm = smoothstep( 0.55, 0.75, 0.5 + 0.5 * fbm( p * 2.2 + vec3( 3.3, 1.1, 7.7 ), 4, 2.0, 0.5 ) );
+    // interior ranges: blobs (Topobathy's) or chains along the zero lines of a warped noise, as Earth's ranges run
+    float rv = 0.5 + 0.5 * fbm( p * 2.2 + vec3( 3.3, 1.1, 7.7 ), 4, 2.0, 0.5 );
+    if( uRangeChains > 0.0 ) { vec3 q = p * 1.6 + vec3( 5.1, 2.7, 0.4 ); q += 0.35 * vec3( fbm( q * 1.3, 3, 2.0, 0.5 ), fbm( q * 1.3 + 7.1, 3, 2.0, 0.5 ), fbm( q * 1.3 + 3.9, 3, 2.0, 0.5 ) );
+      float ch = 1.0 - abs( fbm( q, 4, 2.0, 0.5 ) ) * 2.2;
+      rv = mix( rv, 0.75 * ch + 0.25 * rv, uRangeChains ); }
+    float rm = smoothstep( uRangeGate, uRangeGate + 0.2, rv );
     e += uRanges * rm * rd * 0.5 * inl;
+    gMtn = max( step( 0.001, uMount ) * smoothstep( 0.2, 0.45, coll ) * coast, step( 0.001, uRanges ) * smoothstep( 0.25, 0.6, rm ) * smoothstep( 0.0, 0.12, inl ) );
     e -= uRifts * belt( pl.bd, uMountW * 0.4 ) * opening * 0.15 * coast;
     if( uPlat > 0.0 && e > 0.0 ) { float s = max( uPlatSteps, 1.0 ), t = e * s; e = mix( e, ( floor( t ) + smoothstep( 0.3, 0.7, fract( t ) ) ) / s, uPlat ); }
   } else {
@@ -208,7 +215,7 @@ function elevUniforms(c, P, st, guideL) {
   c.sampler('uGuide', (guideL && c.paintTex(guideL, 'pa', false)) || c.zero); c.u1f('uGuideK', P.guideStrength ?? 0.6);
   c.u1f('uLowland', P.lowlands ?? 0.12); c.u1f('uUplift', P.uplift ?? 0.35); c.u1f('uHills', P.hills ?? 0.35); c.u1f('uHillScale', P.hillScale ?? 8);
   c.u1f('uMount', P.mountains ?? 0.8); c.u1f('uMountW', P.mountainWidth ?? 4); c.u1f('uRanges', P.ranges ?? 0.3); c.u1f('uRifts', P.rifts ?? 0.3);
-  c.u1f('uPlat', P.plateaus ?? 0); c.u1f('uPlatSteps', P.plateauSteps ?? 6); c.u1f('uMountLine', P.mountainLine ?? 0.45);
+  c.u1f('uPlat', P.plateaus ?? 0); c.u1f('uPlatSteps', P.plateauSteps ?? 6); c.u1f('uMountLine', P.mountainLine ?? 0.45); c.u1f('uRangeGate', P.rangeGate ?? 0.55); c.u1f('uRangeChains', P.rangeChains ?? 0);
   c.u1f('uShelfW', P.shelfWidth ?? 0.12); c.u1f('uShelfD', P.shelfDepth ?? 0.08); c.u1f('uSlopeW', P.slopeWidth ?? 0.12); c.u1f('uAbyss', P.abyssDepth ?? 0.65);
   c.u1f('uAbyssHills', P.abyssHills ?? 0.3); c.u1f('uRidges', P.ridges ?? 0.6); c.u1f('uTrench', P.trenches ?? 0.6); c.u1f('uSeamounts', P.seamounts ?? 0.3);
 }
