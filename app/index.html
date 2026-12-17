@@ -1,0 +1,910 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+<title>Derelict Empires Planet Randomizer</title>
+<style>
+:root{
+  --bg:#0c0e12;--panel:#14171d;--panel2:#1b1f27;--line:#272c36;--text:#d9dde5;--dim:#8a92a3;
+  --accent:#ff7a2f;--accent2:#ffb27a;--ok:#5fd38d;--err:#ff5b5b;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px/1.35 "Segoe UI",system-ui,sans-serif;overflow:hidden}
+#app{display:grid;grid-template-columns:330px 1fr 300px;grid-template-rows:52px 1fr;height:100vh}
+header{grid-column:1/4;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--line);background:linear-gradient(#161a21,#111419)}
+header h1{font-size:15px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;margin:0}
+header h1 span{color:var(--accent)}
+header .sp{flex:1}
+.stat{color:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}
+aside{background:var(--panel);overflow-y:auto;border-right:1px solid var(--line)}
+aside.right{border-right:0;border-left:1px solid var(--line)}
+aside::-webkit-scrollbar{width:8px}aside::-webkit-scrollbar-thumb{background:#2a303b;border-radius:4px}
+section{border-bottom:1px solid var(--line);padding:12px 14px}
+section h2{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);margin:0 0 10px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+.row{display:grid;grid-template-columns:96px 1fr 44px;align-items:center;gap:8px;margin:6px 0}
+.row label{color:var(--dim);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row output{font-variant-numeric:tabular-nums;text-align:right;font-size:12px}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:4px;background:#2a303b;border-radius:2px;outline:none}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:var(--accent);cursor:pointer;border:2px solid #0c0e12}
+select,input[type=text],input[type=number]{width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:6px 8px;font:inherit}
+select:focus,input:focus{outline:1px solid var(--accent);border-color:var(--accent)}
+button{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer;white-space:nowrap}
+button:hover{border-color:#3a4150;background:#222732}
+button.primary{background:var(--accent);border-color:var(--accent);color:#1a0d04;font-weight:600}
+button.primary:hover{background:var(--accent2)}
+button:disabled{opacity:.5;cursor:default}
+.btns{display:flex;gap:6px;flex-wrap:wrap}
+.btns.full button{flex:1}
+.swatches{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:4px}
+.sw{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10px;color:var(--dim)}
+input[type=color]{-webkit-appearance:none;width:100%;height:26px;border:1px solid var(--line);border-radius:5px;padding:0;background:none;cursor:pointer}
+input[type=color]::-webkit-color-swatch-wrapper{padding:2px}input[type=color]::-webkit-color-swatch{border:0;border-radius:3px}
+.chk{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:12px;margin:6px 0;cursor:pointer}
+.chk input{accent-color:var(--accent)}
+main{position:relative;background:radial-gradient(ellipse at center,#121722 0%,#07080b 70%);overflow:hidden}
+#gl{position:absolute;inset:0;width:100%;height:100%;cursor:grab}
+#gl:active{cursor:grabbing}
+#flat{position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:24px;background:#07080b}
+#flat img{max-width:100%;max-height:100%;image-rendering:auto;box-shadow:0 0 0 1px var(--line)}
+#viewbar{position:absolute;left:50%;transform:translateX(-50%);bottom:14px;display:flex;gap:6px;background:rgba(20,23,29,.85);border:1px solid var(--line);padding:6px;border-radius:9px;backdrop-filter:blur(6px)}
+#viewbar button{padding:5px 10px;font-size:12px}
+#viewbar button.on{border-color:var(--accent);color:var(--accent)}
+#busy{position:absolute;top:12px;right:14px;font-size:12px;color:var(--accent);opacity:0;transition:opacity .2s}
+#busy.on{opacity:1}
+.thumbs{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.thumb{cursor:pointer;border:1px solid var(--line);border-radius:5px;overflow:hidden;background:#000;position:relative}
+.thumb img{display:block;width:100%;aspect-ratio:2/1;object-fit:cover}
+.thumb span{position:absolute;left:5px;bottom:3px;font-size:10px;text-shadow:0 1px 2px #000;letter-spacing:.06em;text-transform:uppercase}
+.thumb:hover{border-color:var(--accent)}
+.thumb.off{opacity:.3}
+#log{font-size:11.5px;color:var(--dim);max-height:180px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;margin-top:8px}
+#log .ok{color:var(--ok)}#log .err{color:var(--err)}
+.hint{color:var(--dim);font-size:11px;margin-top:6px}
+.seedrow{display:grid;grid-template-columns:1fr auto;gap:6px}
+.big{font-size:14px;padding:10px 12px}
+.hidden{display:none!important}
+.tabs{display:flex;gap:4px;margin-left:18px}
+.tabs button{padding:6px 14px;border-radius:6px 6px 0 0;border-bottom:2px solid transparent;background:transparent}
+.tabs button.on{border-color:var(--line);border-bottom-color:var(--accent);color:var(--accent);background:var(--panel)}
+.toolgrid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.toolgrid button{text-align:left;display:flex;justify-content:space-between;align-items:center}
+.toolgrid button.on,#provLeft button.on{border-color:var(--accent);color:var(--accent)}
+kbd{font:10px monospace;color:var(--dim);border:1px solid var(--line);border-radius:3px;padding:0 4px}
+#provCanvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;z-index:2;background:#07080b}
+#pbar{position:absolute;left:0;right:0;bottom:0;z-index:3;display:flex;justify-content:space-between;gap:12px;padding:6px 12px;font-size:12px;color:var(--dim);background:rgba(12,14,18,.85);border-top:1px solid var(--line);pointer-events:none}
+#pStatus{color:var(--accent2)}
+.issues div{font-size:12px;padding:3px 0;display:flex;justify-content:space-between;gap:6px;align-items:center}
+.issues .err{color:var(--err)}.issues .warnl{color:#e8c46a}.issues .ok{color:var(--ok)}
+button.mini{padding:1px 8px;font-size:11px}
+.plist{max-height:300px;overflow-y:auto}
+.prow{display:grid;grid-template-columns:14px 28px 1fr auto 26px;gap:6px;align-items:center;padding:3px 4px;border-radius:4px;cursor:pointer;font-size:12px}
+.prow:hover{background:var(--panel2)}.prow.on{background:#2a2015;outline:1px solid var(--accent)}
+.prow .sw2{width:12px;height:12px;border-radius:3px}.prow .nm{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.prow .tt{color:var(--dim)}.prow .cc{color:var(--dim);text-align:right}
+.plog{font-size:11.5px;color:var(--dim);max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-all;margin-top:8px}
+.plog .ok{color:var(--ok)}.plog .err{color:var(--err)}
+.pathrow{display:grid;grid-template-columns:1fr auto;gap:6px}
+textarea{width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:6px 8px;font:inherit;resize:vertical;min-height:54px}
+.path{font-size:11.5px;color:var(--dim);word-break:break-all}
+.hbgen{display:grid;grid-template-columns:64px 1fr;gap:8px;align-items:center;padding:5px;border-radius:5px;cursor:pointer;border:1px solid transparent}
+.hbgen:hover{background:var(--panel2)}.hbgen.on{border-color:var(--accent)}
+.hbgen img,.hbgen .ph{width:64px;height:32px;border-radius:3px;background:#000;object-fit:cover;display:block}
+.hbgen .nm{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.hbgen .sub{font-size:10.5px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hblist{max-height:330px;overflow-y:auto}
+.trow{padding:5px 6px;border-radius:5px;cursor:pointer;font-size:12px}.trow:hover{background:var(--panel2)}.trow.on{background:#2a2015;outline:1px solid var(--accent)}
+.trow .sub{font-size:10.5px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tedit{padding:8px 6px;border-left:2px solid var(--accent);margin:4px 0 8px 4px;background:#11141a}
+.themes .th{display:grid;grid-template-columns:18px 1fr 70px;gap:6px;align-items:center;font-size:12px;margin:3px 0}
+.themes .th input[type=number]{padding:3px 6px}
+.badge{font-size:10px;border:1px solid var(--line);border-radius:3px;padding:0 4px;color:var(--dim);margin-left:4px}
+.warn{color:#e8c46a}
+.seg{display:grid;grid-template-columns:repeat(5,auto);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg button{border:0;border-radius:0;border-right:1px solid var(--line);padding:7px 4px;background:var(--panel2)}
+.seg button:last-child{border-right:0}
+.seg button.on{background:#2a2015;color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)}
+.seg button.on[data-surf=water]{background:#14233a;color:#7fb6ff;box-shadow:inset 0 -2px 0 #5b9dff}
+.seg button.on[data-surf=gas]{background:#2a2418;color:#f0c987;box-shadow:inset 0 -2px 0 #e0b060}
+.seg button.on[data-surf=ice]{background:#1c2630;color:#cfe8ff;box-shadow:inset 0 -2px 0 #bfe3ff}
+.seg button{white-space:nowrap;font-size:12px;padding:7px 2px}
+.surflbl{color:var(--dim);font-size:12px;margin-bottom:5px}
+.seg.off{opacity:.4;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+  <h1>Planet <span>Texture</span> Randomizer</h1>
+  <div class="tabs"><button id="tabTex" class="on">Textures</button><button id="tabProv">Provinces</button><button id="tabHb">Hyperborea</button></div>
+  <span class="stat" id="hdrInfo">Derelict Empires</span>
+  <div class="sp"></div>
+  <span class="stat" id="timing"></span>
+</header>
+
+<aside id="left">
+  <section>
+    <h2>Planet</h2>
+    <div class="row" style="grid-template-columns:96px 1fr"><label>Biome preset</label><select id="biome"></select></div>
+    <div class="row" style="grid-template-columns:96px 1fr"><label>Seed</label>
+      <div class="seedrow"><input type="number" id="seed"><button id="newSeed" title="New seed, same settings">⟳</button></div></div>
+    <div style="margin:8px 0 4px"><div class="surflbl">Surface</div><div class="seg surfseg"><button data-surf="water" title="Seas of water">💧 Water</button><button data-surf="dry" title="No seas (Sea coverage 0)">No water</button><button data-surf="ice" title="Ice world: ice over nearly everything, frozen seas, low snow">❄ Ice</button><button data-surf="lava" title="Molten lava seas">🔥 Lava</button><button data-surf="gas" title="Gas giant: no surface, banded clouds and storms (the Gas Giant biome)">🪐 Gas giant</button></div></div>
+    <div class="hint surfhint" style="margin-top:0"></div>
+    <div class="btns full" style="margin-top:10px">
+      <button class="primary big" id="rnd" title="New seed + vary settings within this biome (Space)">🎲 Randomize</button>
+      <button class="big" id="rndAll" title="Random biome + random variation (Shift+Space)">Random biome</button>
+    </div>
+    <label class="chk"><input type="checkbox" id="wild"> Wild colours (alien hue shifts)</label>
+    <div class="btns full"><button id="resetPreset">Reset to preset</button></div>
+  </section>
+  <div id="controls"></div>
+</aside>
+
+<aside id="provLeft" class="hidden"></aside>
+<aside id="hbLeft" class="hidden"></aside>
+<main>
+  <canvas id="gl"></canvas>
+  <canvas id="provCanvas" class="hidden"></canvas>
+  <div id="pbar" class="hidden"><span id="pHover"></span><span id="pStatus"></span></div>
+  <div id="flat"><img id="flatImg" alt=""></div>
+  <div id="busy">Generating…</div>
+  <div id="viewbar">
+    <button id="v3d" class="on">3D</button>
+    <button data-map="base">Basecolor</button>
+    <button data-map="normal">Normal</button>
+    <button data-map="orm">ORM</button>
+    <button data-map="emissive">Emissive</button>
+    <button data-map="clouds">Clouds</button>
+    <span style="width:1px;background:var(--line)"></span>
+    <button id="spin" class="on" title="Auto-rotate">Spin</button>
+    <button id="cloudsBtn" class="on" title="Show cloud layer">Clouds</button>
+    
+  </div>
+</main>
+
+<aside class="right" id="texRight">
+  <section>
+    <h2>Maps</h2>
+    <div class="thumbs">
+      <div class="thumb" data-map="base"><img id="tBase" alt=""><span>Basecolor</span></div>
+      <div class="thumb" data-map="normal"><img id="tNormal" alt=""><span>Normal</span></div>
+      <div class="thumb" data-map="orm"><img id="tOrm" alt=""><span>ORM</span></div>
+      <div class="thumb" data-map="emissive"><img id="tEm" alt=""><span>Emissive</span></div>
+      <div class="thumb" data-map="clouds"><img id="tCl" alt=""><span>Clouds</span></div>
+    </div>
+    <div class="row" style="grid-template-columns:96px 1fr"><label>Preview res</label>
+      <select id="prevRes"><option value="512">512 × 256 (fast)</option><option value="1024" selected>1024 × 512</option><option value="2048">2048 × 1024</option></select></div>
+  </section>
+  <section>
+    <h2>Preview · Hyperborea engine <button id="pvReset" style="padding:2px 8px;font-size:11px">Reset</button></h2>
+    <div class="row" style="grid-template-columns:96px 1fr"><label title="The level whose Environment, Sky and PostProcessSettings light the preview">Level</label><select id="pvLevel"></select></div>
+    <div class="hint" id="pvLevelInfo" style="margin:0 0 6px"></div>
+    <div id="pv"></div>
+    <label class="chk"><input type="checkbox" id="pvSun" checked> Level sun (the level's Environment light)</label>
+    <div class="hint" id="pvLight"></div>
+    <div class="hint">The planet as the engine draws it in a galaxy level: its exported .hbmat compiled like the engine's material graphs (rim, lava glow, clouds: the Hyperborea tab's Material settings), Ogre-Next PBS lighting, the star's point light and the level sun, the Space sky, then the level's exposure and ACES. Drag to look around; the lights stay put. Not shown: bloom, ambient occlusion.</div>
+    <div class="hint err" id="pvErr"></div>
+  </section>
+  <section>
+    <h2>Export</h2>
+    <div class="row" style="grid-template-columns:70px 1fr"><label>Name</label><input type="text" id="name"></div>
+    <div class="row" style="grid-template-columns:70px 1fr"><label>Folder</label><div class="pathrow"><input type="text" id="outDir"><button id="pickOut" title="Choose the export folder">…</button></div></div>
+    <div class="row" style="grid-template-columns:70px 1fr"><label>Size</label>
+      <select id="res"><option value="1024">1024 × 512</option><option value="2048" selected>2048 × 1024</option><option value="4096">4096 × 2048</option><option value="8192">8192 × 4096</option></select></div>
+    <div class="row" style="grid-template-columns:70px 1fr"><label>Format</label>
+      <select id="fmt"><option value="tga" selected>TGA (24-bit, matches existing)</option><option value="png">PNG</option></select></div>
+    <div class="row" style="grid-template-columns:70px 1fr"><label>Normals</label>
+      <select id="ngl"><option value="dx" selected>DirectX (Unreal)</option><option value="gl">OpenGL (Unity/Godot/Blender)</option></select></div>
+    <div class="btns full" style="margin-top:10px">
+      <button class="primary big" id="export">Export textures</button>
+      <button class="big" id="openDir" title="Open output folder">📂</button>
+    </div>
+    <div class="hint">Writes &lt;Folder&gt;\&lt;Name&gt;\Name_basecolor / _normal / _ORM (+ _Emissive, _Clouds) and a _params.json to regenerate it later. Clouds are a separate greyscale map (not baked into basecolor).</div>
+  </section>
+  <section>
+    <h2>Hyperborea <span id="hbState" class="stat">…</span></h2>
+    <div class="path" id="hbQuickPath"></div>
+    <div class="btns full" style="margin-top:8px"><button class="primary big" id="hbQuick">Export to Hyperborea</button><button class="big" id="hbMore" title="Material, planet type and theme options">Options…</button></div>
+    <div class="hint" id="hbQuickHint">Textures + material into the project, with the options on the Hyperborea tab (H).</div>
+  </section>
+  <section>
+    <h2>Unreal Engine 5 <span id="ueState" class="stat">not checked</span></h2>
+    <div class="row" style="grid-template-columns:70px 1fr auto"><label>MCP port</label><input type="number" id="uePort" value="51285"><button id="ueCheck">Check</button></div>
+    <div class="row" style="grid-template-columns:70px 1fr"><label>Content</label><input type="text" id="ueDest" value="/Game/Material/Planet_Material/Generated"></div>
+    <div class="row" style="grid-template-columns:70px 1fr"><label>Master</label><input type="text" id="ueMaster" value="/Game/Material/Planet_Material/Planet_Material_Master"></div>
+    <label class="chk"><input type="checkbox" id="ueApply" checked> Apply to actor(s) selected in the UE viewport</label>
+    <div class="btns full"><button class="primary big" id="ueSend">Send to UE5</button></div>
+    <div class="hint">Exports at the size above, then the editor imports the textures (Normal = Normalmap, ORM = Masks / linear), creates MI_&lt;Name&gt; from your master material and puts it on the selected planet actor, so you see it in UE5's own renderer. Assets are saved; the level is not.</div>
+  </section>
+  <section>
+    <h2>Batch</h2>
+    <div class="row" style="grid-template-columns:70px 1fr"><label>Count</label><input type="number" id="batchN" value="10" min="1" max="500"></div>
+    <label class="chk"><input type="checkbox" id="batchAny"> Random biome for each</label>
+    <label class="chk"><input type="checkbox" id="batchHb"> Into the Hyperborea project (textures + material)</label>
+    <div class="btns full"><button id="batch">Export batch</button><button id="stop" class="hidden">Stop</button></div>
+    <div id="log"></div>
+  </section>
+  <section>
+    <h2>Params file</h2>
+    <div class="btns full"><button id="loadJson">Load _params.json…</button></div>
+    <input type="file" id="jsonFile" accept=".json" class="hidden">
+    <div class="hint">Shortcuts: Space = randomize · Shift+Space = random biome · E = export · H = export to Hyperborea · U = send to UE5</div>
+  </section>
+</aside>
+<aside class="right hidden" id="provRight"></aside>
+<aside class="right hidden" id="hbRight"></aside>
+</div>
+
+<script src="engine-render.js"></script>
+<script>
+// The generator runs in the main process (worker threads); every call goes over IPC by the Go server's old names.
+const api = (path, body) => window.native.api(path, body).then(r => {
+  if (r && r.__error) { const e = new Error(r.__error); e.code = r.__code; throw e; }
+  return r;
+});
+const $ = id => document.getElementById(id);
+
+let PRESETS = null, DEFAULTS = null;
+window.api = api;
+Object.defineProperty(window, 'maps', {get: () => maps});
+window.getParams = () => P; window.getBiome = () => biome;
+window.loadPlanet = (params, b, name) => { setBiome(PRESETS[b] ? b : biome, Object.assign(clone(DEFAULTS), params)); if (name) $('name').value = name; };
+window.getAtmoColor = () => atmoCol.slice();
+window.getMapsInfo = () => ({hasEmissive: !!hasEm, hasClouds: !!hasCl});
+window.getOutDir = () => $('outDir').value; window.getName = () => $('name').value;
+let P = null;            // current params
+let biome = 'Terrain';
+
+const SLIDERS = [
+  // group, key, label, min, max, step, styles
+  ['Shape', 'scale', 'Continent scale', 0.5, 6, 0.05, 'rocky'],
+  ['Shape', 'octaves', 'Octaves', 1, 10, 1, 'rocky'],
+  ['Shape', 'warp', 'Domain warp', 0, 2, 0.01, 'rocky'],
+  ['Shape', 'ridged', 'Mountain ranges', 0, 1, 0.01, 'rocky'],
+  ['Shape', 'erosion', 'Erosion', 0, 1, 0.01, 'rocky'],
+  ['Shape', 'detail', 'Surface detail', 0, 1.5, 0.01, 'rocky gas'],
+  ['Water & ice', 'water', 'Sea coverage', 0, 1, 0.005, 'rocky'],
+  ['Water & ice', 'lavaCrust', 'Lava crust', 0, 1, 0.01, 'rocky lavaonly'],
+  ['Water & ice', 'lavaFlow', 'Lava flow scale', 1, 8, 0.05, 'rocky lavaonly'],
+  ['Water & ice', 'lavaGlow', 'Lava glow', 0, 2, 0.01, 'rocky lavaonly'],
+  ['Water & ice', 'shoreGlow', 'Shore glow', 0, 2, 0.01, 'rocky lavaonly'],
+  ['Water & ice', 'iceCap', 'Polar ice size', 0, 1, 0.005, 'rocky gas'],
+  ['Water & ice', 'iceRagged', 'Ice raggedness', 0, 2, 0.01, 'rocky gas'],
+  ['Water & ice', 'snowLine', 'Snow line (1=off)', 0, 1, 0.005, 'rocky'],
+  ['Features', 'craters', 'Crater density', 0, 1, 0.01, 'rocky'],
+  ['Features', 'craterSize', 'Crater frequency', 2, 14, 0.1, 'rocky'],
+  ['Features', 'lava', 'Lava cracks', 0, 1, 0.01, 'rocky'],
+  ['Features', 'lavaScale', 'Lava scale', 1, 10, 0.1, 'rocky'],
+  ['Gas giant', 'bands', 'Band count', 2, 30, 0.1, 'gas'],
+  ['Gas giant', 'turbulence', 'Turbulence', 0, 3, 0.01, 'gas'],
+  ['Gas giant', 'storms', 'Storms', 0, 20, 1, 'gas'],
+  ['Colour', 'colorVar', 'Biome variation', 0, 1.5, 0.01, 'rocky gas'],
+  ['Colour', 'climate', 'Climate bands', 0, 1.5, 0.01, 'rocky'],
+  ['Colour', 'slopeRock', 'Rock on slopes', 0, 1, 0.01, 'rocky'],
+  ['Colour', 'relief', 'Relief shading', 0, 1, 0.01, 'rocky'],
+  ['Colour', 'hillshade', 'Hillshade (NW sun)', 0, 1, 0.01, 'rocky'],
+  ['Clouds', 'clouds', 'Cloud cover', 0, 1, 0.01, 'rocky'],
+  ['Clouds', 'cloudScale', 'Cloud scale', 1, 8, 0.05, 'rocky'],
+  ['Clouds', 'cloudSwirl', 'Swirl / cyclones', 0, 2, 0.01, 'rocky'],
+  ['Colour', 'hue', 'Hue shift', -180, 180, 1, 'rocky gas'],
+  ['Colour', 'sat', 'Saturation', 0, 2, 0.01, 'rocky gas'],
+  ['Colour', 'bright', 'Brightness', 0.5, 1.5, 0.01, 'rocky gas'],
+  ['Maps (exported)', 'normalStrength', 'Normal strength', 0, 3, 0.01, 'rocky gas'],
+  ['Maps (exported)', 'normalBlur', 'Normal softness', 0, 1, 0.01, 'rocky gas'],
+  ['Maps (exported)', 'microNormal', 'Micro detail', 0, 2, 0.01, 'rocky'],
+  ['Maps (exported)', 'aoStrength', 'AO strength', 0, 2, 0.01, 'rocky gas'],
+  ['Maps (exported)', 'roughLand', 'Rough: land', 0, 1, 0.01, 'rocky gas'],
+  ['Maps (exported)', 'roughWater', 'Rough: water', 0, 1, 0.01, 'rocky'],
+  ['Maps (exported)', 'roughIce', 'Rough: ice', 0, 1, 0.01, 'rocky gas'],
+  ['Maps (exported)', 'roughVar', 'Rough variation', 0, 1, 0.01, 'rocky'],
+  ['Maps (exported)', 'contrast', 'Albedo contrast', 0.5, 1.6, 0.01, 'rocky gas'],
+  ['Maps (exported)', 'bake', 'Baked shading', 0, 1, 0.01, 'rocky gas'],
+];
+const COLORS = [['land', 0, 'Low'], ['land', 1, ''], ['land', 2, 'Mid'], ['land', 3, ''], ['land', 4, 'High'],
+  ['shallow', -1, 'Shallow'], ['deep', -1, 'Deep'], ['ice', -1, 'Ice'], ['lavaCol', -1, 'Lava']];
+
+const hex = c => '#' + c.map(v => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, '0')).join('');
+const unhex = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
+const clone = o => JSON.parse(JSON.stringify(o));
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clampv = (x, a, b) => Math.max(a, Math.min(b, x));
+
+function buildControls() {
+  const host = $('controls');
+  const groups = {};
+  for (const s of SLIDERS) {
+    if (!groups[s[0]]) {
+      const sec = document.createElement('section');
+      sec.dataset.group = s[0];
+      sec.innerHTML = `<h2>${s[0]}</h2>`;
+      host.appendChild(sec);
+      groups[s[0]] = sec;
+    }
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.dataset.styles = s[6];
+    row.innerHTML = `<label title="${s[2]}">${s[2]}</label><input type="range" min="${s[3]}" max="${s[4]}" step="${s[5]}" data-k="${s[1]}"><output></output>`;
+    groups[s[0]].appendChild(row);
+    const inp = row.querySelector('input'), out = row.querySelector('output');
+    inp.addEventListener('input', () => { P[s[1]] = +inp.value; out.textContent = fmtv(+inp.value, s[5]); schedule(); });
+  }
+  {
+    const row = document.createElement('div');
+    row.className = 'row'; row.dataset.styles = 'rocky'; row.style.gridTemplateColumns = '96px 1fr';
+    row.innerHTML = `<label>Liquid</label><select id="liquid"><option value="water">Water</option><option value="lava">Lava (molten seas)</option></select>`;
+    const sec = groups['Water & ice']; sec.insertBefore(row, sec.querySelector('.row'));
+    row.querySelector('select').onchange = e => { P.liquid = e.target.value; if (P.liquid === 'lava' && P.water < 0.05) P.water = 0.45; syncUI(); schedule(); };
+  }
+  // ---------- surface toggle: Water / No water / Lava ----------
+  document.addEventListener('click', e => { const b = e.target.closest('.surfseg [data-surf]'); if (b) setSurface(b.dataset.surf); });
+  {
+  }
+  const sw = document.createElement('div');
+  sw.className = 'swatches';
+  COLORS.forEach(([k, i, lbl]) => {
+    const d = document.createElement('div');
+    d.className = 'sw';
+    d.innerHTML = `<input type="color" data-ck="${k}" data-ci="${i}"><span>${lbl || '&nbsp;'}</span>`;
+    sw.appendChild(d);
+    d.querySelector('input').addEventListener('input', e => {
+      const c = unhex(e.target.value);
+      if (i >= 0) P[k][i] = c; else P[k] = c;
+      schedule();
+    });
+  });
+  const lbl = document.createElement('div');
+  lbl.className = 'hint'; lbl.style.marginTop = '10px';
+  lbl.textContent = 'Palette: land gradient (low → high elevation, or band colours for gas giants), water, ice, lava';
+  groups['Colour'].appendChild(lbl);
+  groups['Colour'].appendChild(sw);
+}
+const fmtv = (v, step) => step >= 1 ? String(Math.round(v)) : (step >= 0.1 ? v.toFixed(1) : v.toFixed(2));
+
+// The planet's surface: 'water', 'dry' (Sea coverage 0), 'lava', or 'ice' (an ice world: polar ice grown over
+// nearly everything, frozen seas, snow low on the land); null for gas giants. All of it is ordinary params, so
+// exports stay in the Go format.
+const ICE_WORLD = 0.7;                     // Polar ice size from which the planet counts as an ice world
+const surfaceOf = p => p.style === 'gas' ? 'gas' : (p.iceCap >= ICE_WORLD ? 'ice' : p.water < 0.005 ? 'dry' : (p.liquid === 'lava' ? 'lava' : 'water'));
+let surfLock = null;                       // the user's pick, kept through Randomize until Reset / another biome
+const lastSea = {water: 0, lava: 0};       // sea coverage to come back to
+const GAS_BIOME = 'Gas Giant';
+let lastRocky = null;                      // {biome, params} of the rocky planet from before Gas giant was picked
+// The biome a surface pick implies: Gas giant is a biome of its own; a rocky pick leaves the Gas Giant biome
+const surfaceBiome = (kind, name) => kind === 'gas' && PRESETS[GAS_BIOME] ? GAS_BIOME
+  : (kind && kind !== 'gas' && PRESETS[name] && PRESETS[name].style === 'gas') ? (lastRocky ? lastRocky.biome : 'Terrain') : name;
+let lastIce = null;                        // {iceCap, snowLine, iceRagged, ice} from before the planet froze over
+const lum = c => (c[0] + c[1] + c[2]) / 3;
+function applySurface(p, kind, randomize, name = biome) {
+  if (p.style === 'gas' || !kind) return p;
+  const pre = PRESETS[name] ? Object.assign(clone(DEFAULTS), clone(PRESETS[name])) : DEFAULTS;
+  const was = surfaceOf(p);
+  if (kind !== 'ice' && was === 'ice') { // thaw: the caps and snow it had before, else the preset's (kept below an ice world)
+    const back = lastIce || {iceCap: pre.iceCap, snowLine: pre.snowLine, iceRagged: pre.iceRagged, ice: pre.ice};
+    p.iceCap = Math.min(back.iceCap, ICE_WORLD - 0.05); p.snowLine = back.snowLine; p.iceRagged = back.iceRagged; p.ice = clone(back.ice);
+  }
+  if (kind === 'dry') { if (p.water >= 0.005) lastSea[p.liquid === 'lava' ? 'lava' : 'water'] = p.water; p.water = 0; return p; }
+  if (kind === 'ice') {
+    if (was !== 'ice' && !randomize) lastIce = {iceCap: p.iceCap, snowLine: p.snowLine, iceRagged: p.iceRagged, ice: clone(p.ice)};
+    p.liquid = 'water';                    // frozen seas: water under the ice where it thins
+    if (p.water < 0.05) p.water = randomize ? rnd(0.25, 0.7) : (lastSea.water || (pre.liquid !== 'lava' && pre.water > 0.05 ? pre.water : 0.4));
+    if (was !== 'ice' || randomize) {
+      p.iceCap = randomize ? rnd(0.78, 0.97) : 0.88;
+      p.snowLine = randomize ? rnd(0.15, 0.45) : 0.3;
+      p.iceRagged = randomize ? rnd(0.7, 1.6) : 1.1;
+      p.roughIce = p.roughIce || 0.68;
+    }
+    if (lum(p.ice) < 150) p.ice = [200, 210, 222]; // the Volcanic presets' ice is dark rock
+    return p;
+  }
+  const had = was === kind;
+  p.liquid = kind;
+  if (!had || p.water < 0.05) {
+    const fallback = kind === 'lava' ? (pre.liquid === 'lava' && pre.water > 0.05 ? pre.water : 0.45) : (pre.liquid !== 'lava' && pre.water > 0.05 ? pre.water : 0.35);
+    p.water = randomize ? (kind === 'lava' ? rnd(0.2, 0.6) : rnd(0.25, 0.7)) : (lastSea[kind] || fallback);
+  }
+  if (kind === 'lava' && pre.liquid !== 'lava' && (!had || randomize)) p.lavaCrust = randomize ? rnd(0.3, 0.7) : (p.lavaCrust || 0.45);
+  return p;
+}
+function setSurface(kind) {
+  if (!P) return;
+  const cur = surfaceOf(P);
+  if (cur === 'water' || cur === 'lava') lastSea[cur] = P.water;
+  surfLock = kind;
+  if (kind === 'gas') {
+    if (cur === 'gas') { syncSurface(); return; }
+    lastRocky = {biome, params: clone(P)};
+    setBiome(GAS_BIOME, presetParams(GAS_BIOME)); // presetParams keeps the seed
+    return;
+  }
+  if (cur === 'gas') { // back to the rocky planet from before, on this seed
+    const b = surfaceBiome(kind, biome);
+    const p = lastRocky && lastRocky.biome === b ? Object.assign(clone(lastRocky.params), {seed: P.seed}) : presetParams(b);
+    setBiome(b, applySurface(p, kind, false, b));
+    return;
+  }
+  applySurface(P, kind, false);
+  syncUI(); schedule();
+}
+function syncSurface() {
+  if (!P) return;
+  const s = surfaceOf(P);
+  document.querySelectorAll('.surfseg').forEach(seg => {
+    seg.querySelectorAll('[data-surf]').forEach(b => b.classList.toggle('on', b.dataset.surf === s));
+  });
+  document.querySelectorAll('.surfhint').forEach(h => h.textContent = surfLock ? 'Kept when you randomize (Reset to preset or another biome clears it).' : '');
+}
+
+function syncUI() {
+  for (const inp of document.querySelectorAll('#controls input[type=range]')) {
+    const k = inp.dataset.k;
+    inp.value = P[k];
+    inp.nextElementSibling.textContent = fmtv(+P[k], +inp.step);
+  }
+  for (const c of document.querySelectorAll('#controls input[type=color]')) {
+    const k = c.dataset.ck, i = +c.dataset.ci;
+    c.value = hex(i >= 0 ? P[k][i] : P[k]);
+  }
+  const st = P.style || 'rocky';
+  for (const row of document.querySelectorAll('#controls .row')) {
+    const tags = row.dataset.styles.split(' ');
+    row.classList.toggle('hidden', !tags.includes(st) || (tags.includes('lavaonly') && P.liquid !== 'lava'));
+  }
+  if ($('liquid')) $('liquid').value = P.liquid || 'water';
+  for (const sec of document.querySelectorAll('#controls section')) sec.classList.toggle('hidden', !sec.querySelector('.row:not(.hidden)'));
+  $('seed').value = P.seed;
+  $('biome').value = biome;
+  $('name').value = autoName();
+  syncSurface();
+}
+const autoName = () => `${biome.replace(/[^A-Za-z0-9]+/g, '_')}_R${P.seed}`;
+
+function presetParams(name) {
+  const p = Object.assign(clone(DEFAULTS), clone(PRESETS[name]));
+  p.seed = P ? P.seed : newSeed();
+  return p;
+}
+const newSeed = () => Math.floor(Math.random() * 1e9);
+
+function randomizeWithin(name, wild) {
+  const base = presetParams(name);
+  const p = clone(base);
+  p.seed = newSeed();
+  p.scale = clampv(base.scale * rnd(0.75, 1.4), 0.5, 6);
+  p.warp = clampv(base.warp + rnd(-0.25, 0.35), 0, 2);
+  p.ridged = clampv(base.ridged + rnd(-0.2, 0.25), 0, 1);
+  p.detail = clampv(base.detail * rnd(0.8, 1.25), 0, 1.5);
+  if (base.water > 0.01 && base.water < 0.995) p.water = clampv(base.water + rnd(-0.12, 0.12), 0.01, 0.99);
+  else if (base.water >= 0.995) p.water = rnd(0.97, 0.995);
+  else if (Math.random() < 0.25) p.water = rnd(0, 0.06);
+  if (base.iceCap > 0) { p.iceCap = clampv(base.iceCap * rnd(0.6, 1.4), 0.04, 0.95); p.iceRagged = rnd(0.5, 1.3); }
+  if (base.craters > 0) { p.craters = clampv(base.craters + rnd(-0.15, 0.2), 0.05, 1); p.craterSize = rnd(3.5, 8); }
+  if (base.lava > 0) { p.lava = clampv(base.lava + rnd(-0.25, 0.3), 0.1, 1); p.lavaScale = rnd(3, 7); }
+  if (base.liquid === 'lava') { p.lavaCrust = clampv(base.lavaCrust + rnd(-0.2, 0.25), 0.05, 0.95); p.lavaFlow = rnd(2, 5); p.shoreGlow = rnd(0.5, 1.3); }
+  if (name === 'Volcanic' && Math.random() < 0.4) { p.liquid = 'lava'; p.water = rnd(0.2, 0.6); p.lavaCrust = rnd(0.3, 0.7); }
+  if (base.style === 'gas') { p.bands = rnd(5, 18); p.turbulence = rnd(0.5, 1.8); p.storms = Math.floor(rnd(2, 14)); }
+  p.colorVar = clampv(base.colorVar + rnd(-0.15, 0.25), 0, 1.5);
+  p.hue = wild ? rnd(-180, 180) : rnd(-10, 10);
+  p.sat = wild ? rnd(0.7, 1.5) : rnd(0.85, 1.15);
+  p.bright = rnd(0.92, 1.08);
+  return p;
+}
+
+
+const PV = [
+  ['starAz', 'Star bearing', -180, 180, 1, -50],
+  ['starEl', 'Star elevation', -60, 60, 1, 0],
+  ['orbit', 'Orbit (inner → outer)', 0, 1, 0.01, 0.5],
+];
+const PVV = {}, PVSET = {};
+function buildPV() {
+  const host = $('pv'); host.innerHTML = '';
+  for (const [k, l, a, b, st, d] of PV) {
+    PVV[k] = d;
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = `<label>${l}</label><input type="range" min="${a}" max="${b}" step="${st}" value="${d}"><output>${fmtv(d, st)}</output>`;
+    const inp = row.querySelector('input');
+    inp.oninput = () => { PVV[k] = +inp.value; row.querySelector('output').textContent = fmtv(+inp.value, st); lightInfo(); };
+    PVSET[k] = val => { PVV[k] = val; inp.value = val; row.querySelector('output').textContent = fmtv(val, st); };
+    host.appendChild(row);
+  }
+  lightInfo();
+}
+
+// ---------- generation ----------
+let inflight = false, dirty = false, timer = null, maps = {};
+function schedule() { clearTimeout(timer); timer = setTimeout(generate, 120); syncSurface(); }
+async function generate() {
+  if (inflight) { dirty = true; return; }
+  inflight = true; dirty = false;
+  $('busy').classList.add('on');
+  const req = clone(P);
+  req.normalOpenGL = false; // preview shader expects DirectX
+  try {
+    const r = await api('/api/generate', {params: req, width: +$('prevRes').value});
+    const cvs = {base: rgbCanvas(r.W, r.H, r.base), normal: rgbCanvas(r.W, r.H, r.normal), orm: rgbCanvas(r.W, r.H, r.orm),
+      emissive: rgbCanvas(r.W, r.H, r.emissive), clouds: r.clouds ? rgbCanvas(r.W, r.H, r.clouds) : null};
+    await updateTextures(r, cvs);
+    const urls = await Promise.all(['base', 'normal', 'orm', 'emissive', 'clouds'].map(k => cvs[k] ? blobURL(cvs[k]) : ''));
+    for (const u of Object.values(maps)) if (typeof u === 'string' && u.startsWith('blob:')) URL.revokeObjectURL(u);
+    maps = {base: urls[0], normal: urls[1], orm: urls[2], emissive: urls[3], clouds: urls[4], hasEmissive: r.hasEmissive, ms: r.ms};
+    $('tBase').src = maps.base; $('tNormal').src = maps.normal; $('tOrm').src = maps.orm; $('tEm').src = maps.emissive;
+    $('tCl').src = maps.clouds || maps.emissive;
+    document.querySelector('.thumb[data-map=clouds]').classList.toggle('off', !r.clouds);
+    document.querySelector('.thumb[data-map=emissive]').classList.toggle('off', !r.hasEmissive);
+    $('timing').textContent = `preview ${r.ms} ms`;
+    if (flatMap) $('flatImg').src = maps[flatMap];
+    if (window.PROV && PROV.planetChanged) PROV.planetChanged();
+    if (window.HB) HB.planetChanged();
+  } catch (e) { logLine('Preview failed: ' + e.message, 'err'); }
+  inflight = false;
+  $('busy').classList.remove('on');
+  if (dirty) generate();
+}
+
+function rgbCanvas(W, H, rgb) {
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const ctx = c.getContext('2d'), im = ctx.createImageData(W, H), d = im.data;
+  for (let i = 0, j = 0; i < W * H; i++, j += 3) { d[i * 4] = rgb[j]; d[i * 4 + 1] = rgb[j + 1]; d[i * 4 + 2] = rgb[j + 2]; d[i * 4 + 3] = 255; }
+  ctx.putImageData(im, 0, 0);
+  return c;
+}
+const blobURL = c => new Promise(res => c.toBlob(b => res(URL.createObjectURL(b)), 'image/png'));
+
+// ---------- WebGL planet: as the Hyperborea engine draws it (engine-render.js) ----------
+const cv = $('gl');
+const gl = cv.getContext('webgl2', {antialias: true});
+const VS = `#version 300 es
+in vec2 a; out vec2 v; void main(){ v=a; gl_Position=vec4(a,0.,1.); }`;
+function sh(t, s) { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; }
+const vsObj = sh(gl.VERTEX_SHADER, VS);
+let prog = null, progSrc = '', locs = {};
+const U = n => (n in locs) ? locs[n] : (locs[n] = gl.getUniformLocation(prog, n));
+function buildProgram(fsSrc) {
+  if (fsSrc === progSrc) return;
+  const p = gl.createProgram();
+  gl.attachShader(p, vsObj); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fsSrc));
+  gl.bindAttribLocation(p, 0, 'a'); gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  if (prog) gl.deleteProgram(prog);
+  prog = p; progSrc = fsSrc; locs = {};
+  gl.useProgram(prog);
+  ['tB', 'tN', 'tO', 'tE', 'tC', 'tP'].forEach((n, i) => gl.uniform1i(U(n), i));
+}
+const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+const SRGB = [true, false, false, true, false]; // basecolor + emissive are sRGB; normal/ORM linear
+const tex = [0, 1, 2, 3, 4].map(i => {
+  const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, SRGB[i] ? gl.SRGB8_ALPHA8 : gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(i === 1 ? [128, 128, 255, 255] : i === 4 ? [0, 0, 0, 255] : [60, 60, 70, 255]));
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+  return t;
+});
+const provTex = gl.createTexture(); let provTexVer = -1;
+gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, provTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+let baseOverride = null;
+window.setPreviewBase = async (src) => {
+  baseOverride = src;
+  const im = await loadImg(src || maps.base);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex[0]);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, im); gl.generateMipmap(gl.TEXTURE_2D);
+};
+function loadImg(src) { return new Promise(res => { const im = new Image(); im.onload = () => res(im); im.src = src; }); }
+let hasEm = 0, hasCl = 0, cloudT = 0, atmoCol = [0.45, 0.65, 1.0];
+async function updateTextures(r, cvs) {
+  const ims = [cvs.base, cvs.normal, cvs.orm, cvs.emissive, cvs.clouds || cvs.emissive];
+  hasCl = r.clouds ? 1 : 0;
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  ims.forEach((im, i) => {
+    gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, tex[i]);
+    gl.texImage2D(gl.TEXTURE_2D, 0, SRGB[i] ? gl.SRGB8_ALPHA8 : gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, im);
+    gl.generateMipmap(gl.TEXTURE_2D);
+  });
+  hasEm = r.hasEmissive ? 1 : 0;
+  const src = (P.style === 'gas') ? P.land[3] : (P.liquid === 'lava' && P.water > 0.05) ? P.lavaCol : (P.water > 0.05 ? P.shallow : P.land[3]);
+  const m = Math.max(...src, 1);
+  atmoCol = src.map(v => Math.pow(0.35 + 0.65 * v / m, 2.2));
+  refreshMaterial();
+}
+
+// The material: the .hbmat an export would write now (material options from the Hyperborea tab), compiled.
+let matBusy = false, matAgain = false, matProv = false, matSummary = '';
+async function refreshMaterial() {
+  if (!P) return;
+  if (matBusy) { matAgain = true; return; }
+  matBusy = true; matAgain = false;
+  try {
+    const opt = window.HB && HB.materialOptions ? HB.materialOptions() : {};
+    matProv = !!(window.PROV && PROV.active);
+    if (matProv) opt.clouds = false; // provinces: the ground, without clouds
+    const r = await api('/api/hb/materialText', {name: $('name').value, params: P, emissive: !!hasEm, clouds: !!hasCl, material: opt});
+    const c = EngineRender.compileGraph(EngineRender.parseHbmat(r.text));
+    if (!c.ok) throw new Error('the material graph: ' + c.error);
+    buildProgram(EngineRender.fragmentShader(c));
+    matSummary = r.text;
+    $('pvErr').textContent = '';
+  } catch (e) { $('pvErr').textContent = 'Preview: ' + e.message; console.error(e); }
+  matBusy = false;
+  if (matAgain) refreshMaterial();
+}
+window.addEventListener('hbmat', () => refreshMaterial());
+window.getPreviewMaterial = () => matSummary;
+
+// The lighting: a level of the project (its Environment, Sky, PostProcessSettings), else the galaxy levels' values.
+let LEVELS = [], LT = EngineRender.lighting(null);
+const escH = t => String(t).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+async function reloadLevels() {
+  try { const r = await api('/api/hb/levels', {}); LEVELS = r.levels || []; EngineRender.setStar(r.star); } catch (e) { LEVELS = []; EngineRender.setStar(null); }
+  const sel = $('pvLevel'), want = localStorage.getItem('pvLevel');
+  sel.innerHTML = LEVELS.map(l => `<option value="${escH(l.name)}">${escH(l.name)}</option>`).join('') + `<option value="">${escH(EngineRender.DEFAULT_LEVEL.name)}</option>`;
+  const pick = LEVELS.find(l => l.name === want) || (want === '' ? null : LEVELS.find(l => l.name === 'Galaxy' && l.sky) || LEVELS.find(l => /galaxy/i.test(l.name) && l.sky) || LEVELS.find(l => l.sky)) || null;
+  sel.value = pick ? pick.name : '';
+  setLevel();
+}
+function setLevel() {
+  const l = LEVELS.find(x => x.name === $('pvLevel').value) || null;
+  LT = EngineRender.lighting(l);
+  $('pvLevelInfo').textContent = LT.summary;
+  lightInfo();
+}
+$('pvLevel').onchange = () => { localStorage.setItem('pvLevel', $('pvLevel').value); setLevel(); };
+window.reloadLevels = reloadLevels;
+const SUN_KEY = 'pvSun';
+$('pvSun').checked = localStorage.getItem(SUN_KEY) !== '0';
+$('pvSun').onchange = () => { localStorage.setItem(SUN_KEY, $('pvSun').checked ? '1' : '0'); lightInfo(); };
+function lightInfo() {
+  if (!$('pvLight')) return;
+  const at = EngineRender.starAtten(PVV.orbit ?? 0.5), S = EngineRender.STAR;
+  $('pvLight').textContent = `Star light at the planet: power ${S.power} × ${at.toFixed(2)} (distance) = ${(S.power * at).toFixed(1)}` +
+    ($('pvSun').checked ? ` · level sun ${Math.max(...LT.sun).toFixed(1)}` : ' · level sun off');
+}
+
+let yaw = 0, pitch = 0.12, zoom = 0.82, spin = true, drag = null, spinA = 0;
+function pick3D(e) {
+  const r = cv.getBoundingClientRect();
+  const nx = ((e.clientX - r.left) / r.width) * 2 - 1, ny = 1 - ((e.clientY - r.top) / r.height) * 2;
+  const ux = nx * (r.width / r.height) / zoom, uy = ny / zoom, r2 = ux * ux + uy * uy;
+  if (r2 >= 1) return null;
+  const n = [ux, uy, Math.sqrt(1 - r2)];
+  const yw = yaw + spinA;
+  const cy = Math.cos(yw), sy = Math.sin(yw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const rotX = v => [v[0], cp * v[1] - sp * v[2], sp * v[1] + cp * v[2]];
+  const cols = [rotX([cy, 0, -sy]), rotX([0, 1, 0]), rotX([sy, 0, cy])];   // R = rotX * rotY, by columns
+  const p = cols.map(c => c[0] * n[0] + c[1] * n[1] + c[2] * n[2]);           // n * R
+  let lon = Math.atan2(p[2], p[0]); if (lon < 0) lon += 2 * Math.PI;
+  return [lon / (2 * Math.PI), 0.5 - Math.asin(clampv(p[1], -1, 1)) / Math.PI];
+}
+window.pick3D = pick3D;
+let provCap = false;
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('pointerdown', e => {
+  cv.setPointerCapture(e.pointerId);
+  if (window.PROV && PROV.capture3D && PROV.capture3D(e, 'down', pick3D(e))) { provCap = true; return; }
+  drag = {x: e.clientX, y: e.clientY, yaw, pitch};
+});
+cv.addEventListener('pointermove', e => {
+  if (provCap || (window.PROV && PROV.active && PROV.show3DOverlay && !drag)) { if (window.PROV && PROV.capture3D) PROV.capture3D(e, 'move', pick3D(e)); if (provCap) return; }
+  if (!drag) return; yaw = drag.yaw - (e.clientX - drag.x) * 0.008; pitch = clampv(drag.pitch + (e.clientY - drag.y) * 0.008, -1.5, 1.5);
+});
+cv.addEventListener('pointerup', e => { if (provCap && window.PROV) PROV.capture3D(e, 'up', pick3D(e)); provCap = false; drag = null; });
+cv.addEventListener('wheel', e => { zoom = clampv(zoom * (e.deltaY > 0 ? 0.92 : 1.08), 0.3, 4); e.preventDefault(); }, {passive: false});
+let last = performance.now();
+const t0 = performance.now();
+function frame(t) {
+  const dt = (t - last) / 1000; last = t;
+  if (spin && !drag) spinA -= dt * 0.12;
+  if (window.PROV && !!PROV.active !== matProv) refreshMaterial();
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  const w = cv.clientWidth * dpr | 0, h = cv.clientHeight * dpr | 0;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  if (prog) {
+    gl.viewport(0, 0, w, h);
+    const az = (PVV.starAz ?? -50) * Math.PI / 180, el = (PVV.starEl ?? 0) * Math.PI / 180;
+    gl.uniform3f(U('Lstar'), Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+    const S = EngineRender.STAR, k = S.power * EngineRender.starAtten(PVV.orbit ?? 0.5);
+    gl.uniform3f(U('Cstar'), S.color[0] * k, S.color[1] * k, S.color[2] * k);
+    gl.uniform3fv(U('Lsun'), LT.sunTo);
+    gl.uniform3fv(U('Csun'), $('pvSun').checked ? LT.sun : [0, 0, 0]);
+    gl.uniform3fv(U('ambUp'), LT.ambUp); gl.uniform3fv(U('ambLo'), LT.ambLo); gl.uniform3fv(U('ambDir'), LT.ambDir);
+    gl.uniform1f(U('ev'), LT.ev); gl.uniform1f(U('satur'), LT.sat); gl.uniform1f(U('contr'), LT.con); gl.uniform1f(U('toneMap'), LT.tone);
+    gl.uniform3fv(U('tint'), LT.tint); gl.uniform1f(U('skyK'), LT.sky);
+    gl.uniform2f(U('res'), w, h); gl.uniform1f(U('camYaw'), yaw); gl.uniform1f(U('spinYaw'), spinA);
+    gl.uniform1f(U('pitch'), pitch); gl.uniform1f(U('zoom'), zoom); gl.uniform1f(U('timeS'), (t - t0) / 1000);
+    gl.uniform1f(U('hasE'), hasEm); gl.uniform1f(U('hasC'), hasCl);
+    const provOn = window.PROV && PROV.active && PROV.show3DOverlay;
+    if (provOn && PROV.overlayVersion !== provTexVer) {
+      provTexVer = PROV.overlayVersion; gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, provTex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, PROV.overlayCanvas);
+    }
+    gl.uniform1f(U('provOp'), provOn ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------- views ----------
+let flatMap = null;
+function showFlat(m) {
+  flatMap = m;
+  $('flat').style.display = m ? 'flex' : 'none';
+  if (m) $('flatImg').src = maps[m] || '';
+  document.querySelectorAll('#viewbar [data-map]').forEach(b => b.classList.toggle('on', b.dataset.map === m));
+  $('v3d').classList.toggle('on', !m);
+}
+document.querySelectorAll('[data-map]').forEach(el => el.addEventListener('click', () => showFlat(el.dataset.map)));
+$('v3d').onclick = () => showFlat(null);
+$('spin').onclick = e => { spin = !spin; e.target.classList.toggle('on', spin); };
+$('cloudsBtn').onclick = () => { if (window.HB) HB.setMaterialOption('clouds', !HB.materialOptions().clouds); };
+window.addEventListener('hbmat', () => { if (window.HB) $('cloudsBtn').classList.toggle('on', !!HB.materialOptions().clouds); });
+$('pvReset').onclick = buildPV;
+$('prevRes').onchange = schedule;
+
+// ---------- actions ----------
+function setBiome(name, params) {
+  biome = name;
+  P = params || presetParams(name);
+  syncUI(); schedule();
+}
+$('biome').onchange = () => { surfLock = null; setBiome($('biome').value); };
+$('seed').onchange = () => { P.seed = Math.floor(+$('seed').value) || 0; $('name').value = autoName(); schedule(); };
+$('newSeed').onclick = () => { P.seed = newSeed(); syncUI(); schedule(); };
+const doRandom = () => { const b = surfaceBiome(surfLock, biome); setBiome(b, applySurface(randomizeWithin(b, $('wild').checked), surfLock, true, b)); };
+const pickBiome = () => { const k = Object.keys(PRESETS); return k[Math.floor(Math.random() * k.length)]; };
+// with a rocky pick, Random biome skips the gas giant; with Gas giant picked it can only be one
+const doRandomAll = () => {
+  let b = pickBiome();
+  if (surfLock && surfLock !== 'gas') for (let i = 0; i < 20 && PRESETS[b].style === 'gas'; i++) b = pickBiome();
+  b = surfaceBiome(surfLock, b);
+  setBiome(b, applySurface(randomizeWithin(b, $('wild').checked), surfLock, true, b));
+};
+$('rnd').onclick = doRandom;
+$('rndAll').onclick = doRandomAll;
+$('resetPreset').onclick = () => { surfLock = null; setBiome(biome); };
+
+function logLine(t, cls) {
+  const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = t;
+  $('log').prepend(d);
+}
+function exportReq(params, name) {
+  const p = clone(params); p.normalOpenGL = $('ngl').value === 'gl';
+  return {params: p, width: +$('res').value, outDir: $('outDir').value, name, format: $('fmt').value};
+}
+async function doExport() {
+  const b = $('export'); b.disabled = true; b.textContent = 'Exporting…';
+  try {
+    const r = await api('/api/export', exportReq(P, $('name').value));
+    logLine(`✔ ${r.dir}  (${(r.ms / 1000).toFixed(1)} s)`, 'ok');
+  } catch (e) { logLine('✖ ' + e.message, 'err'); }
+  b.disabled = false; b.textContent = 'Export textures';
+}
+$('export').onclick = doExport;
+$('pickOut').onclick = async () => { const d = await window.native.pickFolder({title: 'Export folder', defaultPath: $('outDir').value}); if (d) { $('outDir').value = d; api('/api/setOutDir', {dir: d}); } };
+$('outDir').addEventListener('change', () => api('/api/setOutDir', {dir: $('outDir').value}));
+$('openDir').onclick = () => api('/api/open', {Dir: $('outDir').value});
+
+// ---------- Unreal ----------
+const LS = {get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }};
+for (const id of ['uePort', 'ueDest', 'ueMaster']) { const v = LS.get(id); if (v) $(id).value = v; $(id).addEventListener('change', () => LS.set(id, $(id).value)); }
+async function ueCheck() {
+  $('ueState').textContent = 'checking…'; $('ueState').style.color = '';
+  try {
+    const r = await api('/api/ue/status', {Port: +$('uePort').value});
+    $('ueState').textContent = r.ok ? '● ' + r.info : '● offline';
+    $('ueState').style.color = r.ok ? 'var(--ok)' : 'var(--err)';
+    if (!r.ok) $('ueState').title = r.error;
+    return r.ok;
+  } catch (e) { $('ueState').textContent = '● error'; $('ueState').style.color = 'var(--err)'; return false; }
+}
+$('ueCheck').onclick = ueCheck;
+$('ueSend').onclick = async () => {
+  const b = $('ueSend'); b.disabled = true; b.textContent = 'Sending to UE5…';
+  try {
+    const req = Object.assign(exportReq(P, $('name').value), {port: +$('uePort').value, dest: $('ueDest').value, master: $('ueMaster').value, apply: $('ueApply').checked});
+    req.format = 'tga';
+    const r = await api('/api/ue/send', req);
+    let info = r.ue; try { const j = JSON.parse(r.ue.split('\n').pop()); info = j.mi + (j.applied.length ? '  → applied to ' + j.applied.join(', ') : ($('ueApply').checked ? '  (no actor selected in UE)' : '')); } catch (e) {}
+    logLine(`✔ UE5: ${info}  (${(r.ms / 1000).toFixed(1)} s)`, 'ok');
+  } catch (e) { logLine('✖ ' + e.message, 'err'); }
+  b.disabled = false; b.textContent = 'Send to UE5';
+};
+
+let stopBatch = false;
+$('stop').onclick = () => stopBatch = true;
+$('batch').onclick = async () => {
+  const n = clampv(+$('batchN').value | 0, 1, 500);
+  stopBatch = false;
+  $('batch').disabled = true; $('stop').classList.remove('hidden');
+  for (let i = 0; i < n && !stopBatch; i++) {
+    let b = $('batchAny').checked ? pickBiome() : biome;
+    if ($('batchAny').checked && surfLock && surfLock !== 'gas') for (let k = 0; k < 20 && PRESETS[b].style === 'gas'; k++) b = pickBiome();
+    b = surfaceBiome(surfLock, b);
+    const p = applySurface(randomizeWithin(b, $('wild').checked), surfLock, true, b);
+    const name = `${b.replace(/[^A-Za-z0-9]+/g, '_')}_R${p.seed}`;
+    $('batch').textContent = `Exporting ${i + 1} / ${n}…`;
+    try {
+      if ($('batchHb').checked) { const r = await window.HB.exportPlanet(p, b, name, {batch: true}); if (!r) break; }
+      else await api('/api/export', exportReq(p, name));
+      logLine(`✔ [${i + 1}/${n}] ${name}`, 'ok');
+    }
+    catch (e) { logLine('✖ ' + e.message, 'err'); break; }
+    if (i === n - 1 || stopBatch) setBiome(b, p);
+  }
+  $('batch').disabled = false; $('batch').textContent = 'Export batch'; $('stop').classList.add('hidden');
+};
+
+$('loadJson').onclick = () => $('jsonFile').click();
+$('jsonFile').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const j = JSON.parse(await f.text());
+    const p = Object.assign(clone(DEFAULTS), j);
+    const m = f.name.match(/^(.*)_params\.json$/);
+    setBiome(PRESETS[j.biome] ? j.biome : biome, p);
+    if (j.hyperborea && window.HB) window.HB.setMaterialOptions(j.hyperborea.material);
+    if (m) $('name').value = m[1];
+    logLine('Loaded ' + f.name, 'ok');
+  } catch (err) { logLine('✖ Bad params file: ' + err.message, 'err'); }
+  e.target.value = '';
+};
+
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input[type=text],input[type=number],select')) return;
+  if (e.code === 'Space') { e.preventDefault(); e.shiftKey ? doRandomAll() : doRandom(); }
+  if (e.key === 'e' || e.key === 'E') doExport();
+  if (e.key === 'u' || e.key === 'U') $('ueSend').click();
+  if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey) $('hbQuick').click();
+});
+
+function setMode(m) {
+  const prov = m === 'prov', hbm = m === 'hb', tex = !prov && !hbm;
+  $('tabTex').classList.toggle('on', tex); $('tabProv').classList.toggle('on', prov); $('tabHb').classList.toggle('on', hbm);
+  $('left').classList.toggle('hidden', !tex); $('texRight').classList.toggle('hidden', !tex);
+  $('provLeft').classList.toggle('hidden', !prov); $('provRight').classList.toggle('hidden', !prov);
+  $('hbLeft').classList.toggle('hidden', !hbm); $('hbRight').classList.toggle('hidden', !hbm);
+  $('viewbar').classList.toggle('hidden', prov); $('pbar').classList.toggle('hidden', !prov);
+  if (hbm && window.HB) window.HB.shown();
+  if (prov) { showFlat(null); $('provCanvas').classList.toggle('hidden', PROV.show3DOverlay); spin = false; $('spin').classList.remove('on'); }
+  else $('provCanvas').classList.add('hidden');
+  PROV.setActive(prov);
+}
+$('tabTex').onclick = () => setMode('tex');
+$('tabProv').onclick = () => setMode('prov');
+$('tabHb').onclick = () => setMode('hb');
+window.setMode = setMode;
+$('hbMore').onclick = () => setMode('hb');
+
+// after provinces.js and hyperborea-ui.js have run
+window.addEventListener('DOMContentLoaded', async function init() {
+  try {
+    const [pr, info] = await Promise.all([api('/api/presets'), api('/api/info')]);
+    PRESETS = pr.presets; DEFAULTS = pr.defaults;
+    $('outDir').value = info.outDir;
+    $('hdrInfo').textContent = `Derelict Empires · ${info.cpus} worker threads` + (info.version ? ` · v${info.version}` : '');
+    for (const k of Object.keys(PRESETS)) { const o = document.createElement('option'); o.value = o.textContent = k; $('biome').appendChild(o); }
+    buildControls();
+    buildPV();
+    P = null;
+    setBiome('Terrain', Object.assign(presetParams('Terrain'), {seed: 1234}));
+    ueCheck();
+    PROV.init();
+    window.HB.init();
+    $('cloudsBtn').classList.toggle('on', !!HB.materialOptions().clouds);
+    reloadLevels();
+    const arg = await window.native.argParams();
+    if (arg) window.HB.openParamsText(arg.text, arg.path);
+    window.native.onOpenParams(d => window.HB.openParamsText(d.text, d.path));
+  } catch (e) {
+    document.body.innerHTML = '<p style="padding:30px">The generator didn\'t start. Restart the app.<br>' + e.message + '</p>';
+  }
+});
+</script>
+<script src="provinces.js"></script>
+<script src="hyperborea-ui.js"></script>
+</body>
+</html>

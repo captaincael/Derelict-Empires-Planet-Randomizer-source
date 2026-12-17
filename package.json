@@ -1,0 +1,19 @@
+{
+  "name": "derelict-empires-planet-randomizer",
+  "productName": "Derelict Empires Planet Randomizer",
+  "version": "6.0.0",
+  "description": "Procedural planet textures for Derelict Empires (basecolor, normal, ORM, emissive, clouds) with province layouts; exports straight into a Hyperborea project as textures, a material and planet types. The Go Planet Texture Randomizer (v5), ported to Electron.",
+  "main": "main.js",
+  "author": "captaincael",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/engine.js && node test/hyperborea.js && node test/render.js",
+    "parity": "node test/parity.js",
+    "build-win": "electron-packager . \"Derelict Empires Planet Randomizer\" --platform=win32 --arch=x64 --icon=icon.ico --out=dist --overwrite --ignore=^/dist --ignore=^/test --ignore=^/node_modules --ignore=^/scripts"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "electron": "33.4.11"
+  }
+}
