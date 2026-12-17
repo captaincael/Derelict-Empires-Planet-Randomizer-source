@@ -1,0 +1,60 @@
+# Planet data: Earth priors for the Planet generator
+
+These scripts turn about 74 GB of Earth data into the small statistics, or "priors", that the Planet generator reads:
+
+- `app/data/earth-priors.js` (`window.EARTH_PRIORS`, about 25 KB)
+- `app/data/earth-detail.png` (16 GEBCO relief patches)
+
+Both outputs are checked in. The scripts only need to run again when the data, or the way it's distilled, changes. The app never reads the raw data, and the packager leaves `/scripts` out of the build.
+
+## The data
+
+The data lives outside the tool, in `PLANET_DATA` (default `C:/Users/caele/DerelictEmpires-PlanetaryData`):
+
+| Folder | What | Used for |
+|---|---|---|
+| `Climate/wc2.1_5m_<var>/` | WorldClim 2.1, 5 arc-minute, monthly `tmax`, `tmin`, `vapr`, `srad`, `wind` (GeoTIFF) | Temperature by latitude and distance inland, seasonal range, relative humidity (vapr / saturation; there is no precipitation), the lapse rate |
+| `GEBCO/elevation/` | GEBCO 2026, 15 arc-second, netCDF3 (read with `scipy.io.netcdf_file`, not h5py) | Hypsometry, the relief's spectral slope, the continental shelf's profile, the detail patches |
+| `TerraMesh/val/` | TerraMesh val split, 81 tar shards of blosc zarr v2 (LULC, NDVI, DEM, S2L2A) | Which land cover goes with which climate, and what colour it is |
+| `Soil/` | Empty | Not used |
+
+Known limits:
+- The GEBCO download covers only 20S–90N, 75W–0 (the North Atlantic). Its hypsometry stands in for Earth's.
+- TerraMesh's val split has 81 shards, not 90. That gives 80,384 patches, and the 74,926 of them that fall on WorldClim land are used.
+
+## Running
+
+You need Python 3 with numpy, scipy, h5py, numcodecs and Pillow. Run the scripts from this folder, in this order:
+
+```
+python worldclim.py           # -> out/climate_annual.npz (grids), out/climate_stats.json
+python gebco.py               # -> out/gebco_stats.json, app/data/earth-detail.png
+python terramesh.py [workers] [first] [last]   # -> out/terramesh_samples.npz (the slow one; workers default to 12)
+python build_priors.py        # -> app/data/earth-priors.js, out/cover_rgb.png (the cover table as an image, to look at)
+```
+
+- `common.py` holds the paths and helpers.
+- Intermediate results go to `out/`, which git ignores (the grids are about 90 MB).
+- `terramesh.py` reads the shards in place with Python's `tarfile`, so nothing is extracted. If you extract them by hand on Windows, use `tar --force-local`, or tar reads `C:` as a remote host.
+
+## What's in the priors
+
+- **climate:**
+  - Land temperature in 2° latitude bins, with the seasonal range.
+  - Humidity near coasts and in interiors.
+  - Solar radiation and wind.
+  - Temperature against distance inland.
+  - The lapse rate: −4.07 °C/km, fitted from TerraMesh's DEM against WorldClim.
+- **relief:**
+  - Land and sea hypsometry at 101 quantiles.
+  - Mean height and mean depth.
+  - fBm gains from the power spectrum (land 0.76, sea 0.52).
+  - The shelf's depth by distance from the coast (the break at about 200 m).
+  - Slope percentiles.
+  - The detail atlas's scale.
+- **cover:** a 16 × 16 table over mean annual temperature (−24..32 °C) and relative humidity (0.2..1.0). For each climate it holds:
+  - the share of each cover (trees, wetland, grass, bare, snow), with Esri crops and rangeland counted as grass, and built-up land as bare;
+  - NDVI and the land's mean Sentinel-2 colour.
+  It also holds each cover's colour by temperature. Climates with no samples (65 of 256 cells) are filled from their neighbours.
+
+`node test/priors.js` (part of `npm test`) checks that the priors load and still say what Earth says. For example: warm and wet is forest, hot and dry is bare, the subtropical interiors are dry, and the lapse rate is plausible.

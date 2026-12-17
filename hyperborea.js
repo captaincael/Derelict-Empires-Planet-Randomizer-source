@@ -10,7 +10,8 @@
 //                   Tools/ConvertUEData/make_body_materials.py)
 // Asset references are paths relative to Content/assets.
 //
-// Generated planets go to Textures/Planet_Textures/Generated/<Name>/ (textures + _params.json) and
+// Generated planets go to Textures/Planet_Textures/Generated/<Name>/ (textures + <Name>.dplanet, the layer
+// document; older ones have the old generator's _params.json) and
 // ue/Material/Planet_Material/Generated/<Name>.hbmat. Existing data files are edited in place, text only (the
 // rest of the file, number formatting included, stays as it was); a copy of each goes to
 // Saved/PlanetRandomizer/backups/<time>/ first, outside Content so the editor never takes it for an asset.
@@ -165,8 +166,10 @@ function readGenerated(dir, types) {
     let params = null, mtime = 0;
     const pj = path.join(folder, name + "_params.json");
     if (exists(pj)) { try { params = JSON.parse(fs.readFileSync(pj, "utf8")); mtime = fs.statSync(pj).mtimeMs; } catch (err) { params = null; } }
+    const dp = path.join(folder, name + ".dplanet"), doc = exists(dp);
+    if (doc) { try { mtime = Math.max(mtime, fs.statSync(dp).mtimeMs); } catch (err) { /* gone */ } }
     if (!mtime) { try { mtime = fs.statSync(folder).mtimeMs; } catch (err) { /* gone */ } }
-    return { name, folder: toRel(assets, folder), files, material: hasMat ? matRel : "", params, mtime,
+    return { name, folder: toRel(assets, folder), files, material: hasMat ? matRel : "", params, doc, mtime,
       biome: params && params.biome || "", usedBy: hasMat ? types.filter((t) => t.material === matRel).map((t) => t.rel) : [] };
   }).sort((a, b) => b.mtime - a.mtime);
 }

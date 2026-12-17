@@ -37,7 +37,7 @@ function build() {
   <section>
     <h2>Generated planets</h2>
     <div class="hblist" id="hbGen"></div>
-    <div class="hint">Click one to load its settings back into the editor (from its _params.json).</div>
+    <div class="hint">Click one to open it in the layer editor (its .dplanet). Planets from the old generator open as image layers.</div>
   </section>
   <section>
     <h2>Planet types</h2>
@@ -47,12 +47,9 @@ function build() {
 
   $('hbRight').innerHTML = `
   <section>
-    <h2>Planet</h2>
-    <div class="row" style="grid-template-columns:70px 1fr"><label>Biome</label><select id="hbBiome"></select></div>
-    <div style="margin:8px 0 4px"><div class="surflbl">Surface</div><div class="seg surfseg"><button data-surf="water">💧 Water</button><button data-surf="dry">No water</button><button data-surf="ice">❄ Ice</button><button data-surf="lava">🔥 Lava</button><button data-surf="gas">🪐 Gas giant</button></div></div>
-    <div class="hint surfhint" style="margin-top:0"></div>
-    <div class="btns full"><button class="primary" id="hbRnd" title="Space">🎲 Randomize</button><button id="hbRndAll" title="Shift+Space">Random biome</button></div>
-    <div class="hint">Every other setting is on the Textures tab.</div>
+    <h2>Planet <span class="stat" id="hbTpl"></span></h2>
+    <div class="btns full"><button class="primary" id="hbRnd" title="New seeds for every noise layer (Space)">🎲 New seeds</button><button id="hbRndAll" title="A random template (Shift+Space)">Random template</button></div>
+    <div class="hint">The layers are edited on the Textures tab.</div>
   </section>
   <section>
     <h2>Export to Hyperborea</h2>
@@ -132,8 +129,6 @@ function build() {
   $('hbTTpl').onchange = () => fillFromTemplate();
   $('hbTName').oninput = () => { $('hbTFile').placeholder = ($('hbTName').value.replace(/[^A-Za-z0-9_\- ]+/g, '').trim().replace(/ /g, '_') || '(from the name)') + '_Type.hbdata'; };
 
-  $('hbBiome').innerHTML = $('biome').innerHTML;
-  $('hbBiome').onchange = () => { $('biome').value = $('hbBiome').value; $('biome').onchange(); };
   $('hbRnd').onclick = () => $('rnd').click();
   $('hbRndAll').onclick = () => $('rndAll').click();
   $('hbPick').onclick = pickProject;
@@ -193,7 +188,7 @@ function render() {
   $('hbGen').innerHTML = INFO.generated.map(g => `
     <div class="hbgen" data-folder="${esc(g.folder)}" title="${esc(g.folder)}">
       ${thumbs.get(g.folder) ? `<img src="${thumbs.get(g.folder)}">` : '<div class="ph"></div>'}
-      <div><div class="nm">${esc(g.name)}${g.params ? '' : ' <span class="badge">no params</span>'}</div>
+      <div><div class="nm">${esc(g.name)}${g.doc ? '' : ' <span class="badge" title="Made by the old generator: opens as image layers">old</span>'}</div>
       <div class="sub">${g.usedBy.length ? 'used by ' + g.usedBy.map(t => esc(base(t).replace(/\.hbdata$/, ''))).join(', ') : (g.material ? 'material, no type' : 'textures only')}</div></div>
     </div>`).join('') || '<div class="hint">None yet.</div>';
   $('hbGen').querySelectorAll('.hbgen').forEach(el => el.onclick = () => loadGenerated(el.dataset.folder));
@@ -223,16 +218,20 @@ async function loadThumbs() {
   }
 }
 
-function loadGenerated(folder) {
+async function loadGenerated(folder) {
   const g = INFO.generated.find(x => x.folder === folder);
   if (!g) return;
   document.querySelectorAll('.hbgen').forEach(el => el.classList.toggle('on', el.dataset.folder === folder));
-  if (!g.params) { log(`${g.name} has no _params.json: can't regenerate it.`, 'err'); return; }
-  window.loadPlanet(g.params, g.params.biome, g.name);
-  $('hbName').value = g.name;
-  if (g.params.hyperborea) { setMaterialOptions(g.params.hyperborea.material); if (g.params.hyperborea.size) $('hbRes').value = String(g.params.hyperborea.size); }
-  whereHint();
-  log('Loaded ' + g.name, 'quiet');
+  try {
+    if (g.doc) {
+      const d = await window.LAYERS.openFolder(folder);
+      const h = d.export && d.export.hyperborea;
+      if (h && h.size) $('hbRes').value = String(h.size);
+    } else await window.LAYERS.openLegacy(null, folder);
+    $('name').value = g.name; $('hbName').value = g.name;
+    whereHint();
+    log('Opened ' + g.name, 'quiet');
+  } catch (e) { log('✖ ' + e.message, 'err'); }
 }
 
 function setMaterialOptions(m) {
@@ -342,11 +341,13 @@ function typeRequest(batch) {
 }
 
 // returns the result, or null if cancelled / failed
-async function exportPlanet(params, biome, name, opt = {}) {
+async function exportPlanet(name, opt = {}) {
   if (!INFO || !INFO.ok) { log('✖ No Hyperborea project: pick one on the Hyperborea tab.', 'err'); return null; }
   const type = typeRequest(opt.batch);
   if (type.mode === 'create' && !type.name) { log('✖ The new planet type needs a name.', 'err'); return null; }
-  const req = {params, biome, name, width: +$('hbRes').value, material: materialOptions(), type, overwrite: !!opt.batch};
+  const W = +$('hbRes').value;
+  await window.stageMaps(W);   // the layers at export size, DirectX normals
+  const req = {staged: true, doc: window.LAYERS.payload(), biome: window.LAYERS.template(), name, width: W, material: materialOptions(), type, overwrite: !!opt.batch};
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const r = await api('/api/hb/export', req);
@@ -376,25 +377,18 @@ async function exportCurrent() {
   const btns = [$('hbExport'), $('hbQuick')];
   btns.forEach(b => { b.disabled = true; b.dataset.t = b.textContent; b.textContent = 'Exporting…'; });
   try {
-    const r = await exportPlanet(window.getParams(), window.getBiome(), $('name').value);
+    const r = await exportPlanet($('name').value);
     if (r) { await refresh(true); if (r.type && $('hbMode').value === 'create') { $('hbMode').value = 'assign'; LS.set('hbMode', 'assign'); $('hbAssignType').value = r.type.rel; LS.set('hbAssignType', r.type.rel); syncType(); } }
   } finally { btns.forEach(b => { b.disabled = !(INFO && INFO.ok); b.textContent = b.dataset.t; }); }
 }
 
-function openParamsText(text, p) {
-  try {
-    const j = JSON.parse(text);
-    const m = String(p || '').split(/[\\/]/).pop().match(/^(.*)_params\.json$/);
-    window.loadPlanet(j, j.biome, m ? m[1] : null);
-    if (j.hyperborea) setMaterialOptions(j.hyperborea.material);
-    log('Opened ' + p, 'ok');
-  } catch (e) { log('✖ Bad params file: ' + e.message, 'err'); }
-}
+// a file from the command line or a second launch: a .dplanet, or an old generator's _params.json
+function openParamsText(text, p) { window.LAYERS.openPath(p); }
 
 window.HB = {
   init() { build(); $('hbName').value = $('name').value; refresh(); },
   shown() { $('hbName').value = $('name').value; syncMat(); whereHint(); },
-  planetChanged() { if ($('hbGlowRow')) { syncMat(); $('hbBiome').value = window.getBiome(); if (document.activeElement !== $('hbName')) { $('hbName').value = $('name').value; whereHint(); } } },
+  planetChanged() { if ($('hbGlowRow')) { syncMat(); $('hbTpl').textContent = window.getBiome() || 'custom'; if (document.activeElement !== $('hbName')) { $('hbName').value = $('name').value; whereHint(); } } },
   exportPlanet, setMaterialOptions, materialOptions,
   setMaterialOption: (k, v) => { MAT[k] = v; if (k === 'clouds') $('hbClouds').checked = !!v; saveMat(); syncMat(); }, openParamsText, refresh,
   _debug: {get info() { return INFO; }, typeRequest, materialOptions},

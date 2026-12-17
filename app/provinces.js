@@ -130,12 +130,11 @@ function changed(light) {
 }
 
 // ---------------- generation ----------------
+// The land/sea map: the regions the layers give the planet (each layer's Region where it covers it), W x H.
 async function fetchMask() {
   try {
-    const r = await window.api('/api/prov/mask', { params: window.getParams(), width: W });
-    const bin = atob(r.cls); const a = new Uint8Array(bin.length);
-    for (let i = 0; i < a.length; i++) a[i] = bin.charCodeAt(i);
-    return a.length === N ? a : null;
+    const a = window.getRegions ? window.getRegions(W) : null;
+    return a && a.length === N ? a : null;
   } catch (e) { return null; }
 }
 const isWater = c => c === 2 || c === 3 || c === 5;

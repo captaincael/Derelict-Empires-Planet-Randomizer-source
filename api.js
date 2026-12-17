@@ -9,6 +9,7 @@ const images = require("./engine/images");
 const colony = require("./colony");
 const hb = require("./hyperborea");
 const ue = require("./ue");
+const docfile = require("./docfile");
 
 // params.json in the Go struct's field order (Go's json.MarshalIndent), plus this app's extras at the end
 const PARAM_ORDER = ["seed", "style", "scale", "octaves", "warp", "ridged", "detail", "water", "liquid", "lavaCrust", "lavaFlow", "lavaGlow",
@@ -47,14 +48,25 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
     return g;
   }
 
-  // Generates at W x W/2 and writes the maps into dir/<name>_<map>.<ext>; returns what it wrote.
-  async function exportTo(dir, name, params, W, format, { forceEmissive = false, extra = null, clouds = true } = {}) {
+  // Maps from the window (the layer compositor renders them and stages them here, strip by strip): key -> {W, H, rgb}
+  let staged = null;
+  function stagedMaps() {
+    if (!staged || !staged.base || !staged.normal || !staged.orm) throw new Error("No rendered maps: render the planet first");
+    const m = { W: staged.W, H: staged.H, base: staged.base, normal: staged.normal, orm: staged.orm, emissive: staged.emissive || null,
+      clouds: staged.clouds || null, hasEmissive: !!staged.hasEmissive, hasClouds: !!staged.hasClouds };
+    return m;
+  }
+
+  // Writes the maps into dir/<name>_<map>.<ext>, with the layer document (<name>.dplanet) or, for the old
+  // generator's params, <name>_params.json. src: {maps} (rendered by the window) or {params} (the old generator).
+  async function exportTo(dir, name, src, W, format, { forceEmissive = false, extra = null, clouds = true, doc = null } = {}) {
     const t0 = Date.now();
     fs.mkdirSync(dir, { recursive: true });
-    const m = await pool.generate(params, W, W / 2);
+    const m = src.maps || await pool.generate(src.params, W, W / 2);
+    if (!m.emissive) m.emissive = new Uint8Array(m.W * m.H * 3);
     const ext = format === "png" ? ".png" : ".tga";
     const maps = [["basecolor", m.base], ["normal", m.normal], ["ORM", m.orm]];
-    if (m.hasClouds && clouds) maps.push(["Clouds", m.clouds]);
+    if (m.hasClouds && clouds && m.clouds) maps.push(["Clouds", m.clouds]);
     if (m.hasEmissive || forceEmissive) maps.push(["Emissive", m.emissive]);
     const files = {};
     for (const [suffix, buf] of maps) {
@@ -62,18 +74,23 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
       (ext === ".png" ? images.writePNG : images.writeTGA)(path.join(dir, f), m.W, m.H, buf);
       files[suffix] = f;
     }
-    fs.writeFileSync(path.join(dir, `${name}_params.json`), paramsJSON(params, extra));
+    if (doc) {
+      const d = Object.assign({}, doc, { doc: Object.assign({}, doc.doc, { export: extra || undefined }) });
+      docfile.save(path.join(dir, `${name}.dplanet`), d);
+      files.document = `${name}.dplanet`;
+    } else if (src.params) fs.writeFileSync(path.join(dir, `${name}_params.json`), paramsJSON(src.params, extra));
     log(`Exported ${dir} (${m.W}x${m.H}) in ${Date.now() - t0} ms`);
     return { dir, name, files, ms: Date.now() - t0, hasEmissive: m.hasEmissive, hasClouds: m.hasClouds, W: m.W, H: m.H };
   }
+  const srcOf = (req) => (req.staged ? { maps: stagedMaps() } : { params: req.params });
   const sizeOf = (w) => ([1024, 2048, 4096, 8192].includes(+w) ? +w : 2048);
-  const nameOf = (n, params) => hb.safeName(n, `Planet_${normalizeParams(params).seed}`);
+  const nameOf = (n, params) => hb.safeName(n, params ? `Planet_${normalizeParams(params).seed}` : "Planet");
 
   // the generic export (Export textures, Batch, Send to UE5): <Folder>/<Name>/
   async function doExport(req, forceEmissive) {
     const name = nameOf(req.name, req.params);
     const outDir = String(req.outDir || "").trim() || defaultOutDir();
-    const r = await exportTo(path.join(outDir, name), name, req.params, sizeOf(req.width), req.format, { forceEmissive, extra: req.extra });
+    const r = await exportTo(path.join(outDir, name), name, srcOf(req), sizeOf(req.width), req.format, { forceEmissive, extra: req.extra, doc: req.doc });
     return { dir: r.dir, name, files: Object.values(r.files), map: r.files, ms: r.ms };
   }
 
@@ -91,15 +108,16 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
     const replaced = hb.exists(texAbs);
     if (replaced && !req.overwrite) { const e = new Error(`${texRel} already exists`); e.code = "EXISTS"; throw e; }
     const mat = req.material || {};
-    const params = Object.assign({}, req.params, { normalOpenGL: false }); // Hyperborea, like Unreal: DirectX normals
-    const r = await exportTo(texAbs, name, params, sizeOf(req.width), "tga", {
+    // Hyperborea, like Unreal: DirectX normals (the window renders them so for this export)
+    const src = req.staged ? { maps: stagedMaps() } : { params: Object.assign({}, req.params, { normalOpenGL: false }) };
+    const r = await exportTo(texAbs, name, src, sizeOf(req.width), "tga", {
       extra: { biome: req.biome || "", hyperborea: { material: mat, size: sizeOf(req.width) } },
-      clouds: true,
+      clouds: true, doc: req.doc,
     });
     // remove maps a previous export of this name had and this one doesn't (e.g. lava gone): the material
     // must not point at a stale file
     for (const f of fs.readdirSync(texAbs)) {
-      const known = Object.values(r.files).concat([`${name}_params.json`]);
+      const known = Object.values(r.files).concat([`${name}_params.json`, `${name}.dplanet`]);
       if (/\.(tga|png)$/i.test(f) && f.startsWith(name + "_") && !known.includes(f)) {
         fs.unlinkSync(path.join(texAbs, f));
         if (hb.exists(path.join(texAbs, f + ".hbid"))) fs.unlinkSync(path.join(texAbs, f + ".hbid")); // its asset id goes with it
@@ -116,6 +134,16 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
     return out;
   }
   const toRelSafe = (a, b) => hb.toRel(a, b);
+  // an image file as a data URL; TGAs (which the window can't read) as PNG, at most 4096 wide
+  function imageURL(p) {
+    if (/\.tga$/i.test(p)) {
+      const { W, H, rgba } = images.decodeTGA(fs.readFileSync(p));
+      const s = images.downscaleRGBA(W, H, rgba, 4096);
+      return "data:image/png;base64," + images.pngBuffer(s.W, s.H, s.rgb, 1).toString("base64");
+    }
+    const mime = /\.jpe?g$/i.test(p) ? "image/jpeg" : /\.webp$/i.test(p) ? "image/webp" : "image/png";
+    return `data:${mime};base64,` + fs.readFileSync(p).toString("base64");
+  }
 
   const thumbCache = new Map();
   function hbThumb(req) {
@@ -150,13 +178,59 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
         clouds: copyOut(m.clouds), hasEmissive: m.hasEmissive, hasClouds: m.hasClouds, ms: Date.now() - t0 };
     },
     "/api/export": (req) => doExport(req, false),
+    // the window's rendered maps, a strip at a time: {begin: {W, H}} then {key, y0, rows, rgb}, then {flags}
+    "/api/stage": (r) => {
+      if (r.begin) { staged = { W: +r.begin.W, H: +r.begin.H }; return {}; }
+      if (!staged) throw new Error("stage: no begin");
+      if (r.key) {
+        const n = staged.W * staged.H * 3;
+        if (!staged[r.key]) staged[r.key] = new Uint8Array(n);
+        const rgb = r.rgb instanceof Uint8Array ? r.rgb : new Uint8Array(r.rgb);
+        if (rgb.length !== staged.W * r.rows * 3) throw new Error(`stage ${r.key}: ${rgb.length} bytes for ${r.rows} rows`);
+        staged[r.key].set(rgb, r.y0 * staged.W * 3);
+      }
+      if (r.flags) { staged.hasEmissive = !!r.flags.hasEmissive; staged.hasClouds = !!r.flags.hasClouds; }
+      return {};
+    },
+    // layer documents
+    "/api/doc/save": (r) => ({ path: docfile.save(String(r.path), r) }),
+    "/api/doc/load": (r) => {
+      let p = String(r.path || "");
+      if (r.folder) { const dir = project(); const f = hb.absAsset(dir, r.folder); p = path.join(f, path.basename(f) + ".dplanet"); }
+      return Object.assign({ path: p }, docfile.load(p));
+    },
+    "/api/doc/image": (r) => ({ data: imageURL(String(r.path || "").trim().replace(/^"|"$/g, "")), name: path.basename(String(r.path || "")) }),
+    // a planet the old generator made, for the layer editor: its maps as images (the window makes them image layers)
+    "/api/doc/legacy": async (r) => { // from its _params.json: generated again (the generator is exact)
+      const j = JSON.parse(fs.readFileSync(String(r.path), "utf8"));
+      // what the old window sent: the defaults, the biome's preset, then the file (old files can leave keys out)
+      const pr = JSON.parse(fs.readFileSync(presetsPath, "utf8"));
+      const full = Object.assign({}, pr.defaults, pr.presets[j.biome] || {}, j, { normalOpenGL: false });
+      const m = await pool.generate(full, 2048, 1024);
+      const png = (rgb) => "data:image/png;base64," + images.pngBuffer(m.W, m.H, rgb, 1).toString("base64");
+      const nm = path.basename(String(r.path)).replace(/_params\.json$/i, "").replace(/\.json$/i, "");
+      return { name: nm, biome: j.biome || "", seed: normalizeParams(j).seed, hyperborea: j.hyperborea || null,
+        base: png(m.base), emissive: m.hasEmissive ? png(m.emissive) : null, clouds: m.hasClouds ? png(m.clouds) : null };
+    },
+    "/api/doc/legacyFolder": (r) => { // a generated planet in the project without a .dplanet: the textures beside it
+      const dir = project(); if (!dir) throw new Error("no project");
+      const folder = hb.absAsset(dir, r.folder), name = path.basename(folder);
+      const find = (k) => [`${name}_${k}.tga`, `${name}_${k}.png`].map((f) => path.join(folder, f)).find(hb.exists) || null;
+      let j = {};
+      try { j = JSON.parse(fs.readFileSync(path.join(folder, name + "_params.json"), "utf8")); } catch (e) { j = {}; }
+      const base = find("basecolor");
+      if (!base) throw new Error(`${name} has no basecolor map`);
+      const em = find("Emissive"), cl = find("Clouds");
+      return { name, biome: j.biome || "", seed: j.seed || 1, hyperborea: j.hyperborea || null,
+        base: imageURL(base), emissive: em ? imageURL(em) : null, clouds: cl ? imageURL(cl) : null };
+    },
     "/api/open": (r) => { fs.mkdirSync(r.Dir, { recursive: true }); openPath(r.Dir); return {}; },
 
     "/api/ue/status": async (r) => {
       try { return { ok: true, info: await ue.uePython(+r.Port, ue.STATUS_PY) }; } catch (e) { return { ok: false, error: e.message }; }
     },
     "/api/ue/send": async (req) => {
-      req.params = Object.assign({}, req.params, { normalOpenGL: false }); // Unreal = DirectX
+      if (req.params) req.params = Object.assign({}, req.params, { normalOpenGL: false }); // Unreal = DirectX
       const ex = await doExport(req, true);
       const files = {};
       for (const k of ["basecolor", "normal", "ORM", "Emissive"]) if (ex.map[k]) files[k] = path.join(ex.dir, ex.map[k]);
@@ -220,7 +294,7 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
     // the preview: the project's levels (their lighting) and the .hbmat an export of this planet would write
     "/api/hb/levels": () => { const dir = project(); return { levels: dir ? hb.readLevels(dir) : [], star: dir ? hb.readStarLight(dir) : null }; },
     "/api/hb/materialText": (r) => {
-      const name = nameOf(r.name, r.params || {});
+      const name = nameOf(r.name, r.params);
       const texRel = `${hb.TEX_DIR}/${name}`;
       const tex = { basecolor: `${texRel}/${name}_basecolor.tga`, normal: `${texRel}/${name}_normal.tga`, ORM: `${texRel}/${name}_ORM.tga` };
       if (r.emissive) tex.Emissive = `${texRel}/${name}_Emissive.tga`;

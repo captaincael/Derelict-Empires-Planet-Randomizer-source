@@ -5,19 +5,81 @@ It no longer needs a console window or a browser.
 It adds **Export to Hyperborea**.
 
 Run `Tools/Derelict-Empires-Planet-Randomizer-6.0-win64/Derelict Empires Planet Randomizer.exe`, or start it from the Hyperborea editor: `HyBrazil/planet-randomizer.hybrazil.json` passes `--project`.
-A `_params.json` on the command line is opened.
+A `.dplanet` or an old `_params.json` on the command line is opened.
+
+## Layers (the Textures tab)
+A planet is a stack of layers, as in Photoshop. The stack is composited on the GPU (`app/composer.js`, WebGL2) into the maps every export writes, so what you see is what's exported.
+
+- **Templates:** one starting stack for each of the old generator's biomes (Terrain, Archipelago, Water, Arid, Desert, Barren, Rocky-Unstable, Frozen, Tundra, Jungle, Volcanic, Lava Ocean, Gas Giant), plus Blank. **New seeds** (Space) reseeds every noise layer; **Random template** (Shift+Space) picks one.
+- **Layer types:**
+  - **Fill:** one value.
+  - **Noise:** fBm, ridged, billow, cells, cell edges, craters or gas bands. It is computed on the sphere, so there's no seam and no pinching at the poles. It has warp, stretch, contrast and bias, colour by value (a gradient), and height and roughness by value.
+  - **Image:** wrapped (equirectangular) or tiled from three sides. Height, emissive or clouds can come from its brightness.
+  - **Paint:** brushes.
+  - **Adjustment:** hue/saturation, brightness/contrast, levels, gradient map (by brightness or height), threshold, invert, posterize/terraces. It works on colour or on height.
+  - **Blur:** blurs what's below it, across the seam.
+  - **Generators** (their own row): layer types that build a whole part of the planet from a few settings. See below.
+- **Every layer** has these settings:
+  - Visibility and opacity.
+  - Blend mode: 19 Photoshop modes for colour, and replace/add/subtract/multiply/max/min for height.
+  - Which maps it changes: colour, height, rough/metal, emissive, clouds.
+  - A **Region**: land, mountain, water, deep water, ice or lava. This is what Provinces uses to tell sea from land.
+- **Masks:**
+  - A painted mask: the brush hides, the eraser shows, and X swaps them.
+  - Automatic masks from what's below the layer: by height, by slope and by latitude, with their edges broken up by noise. Seas are fills masked by height below a sea level, and polar ice is a fill masked by latitude.
+- **Height:** it drives the normal map (Relief) and the ORM's cavity AO.
+- **Brushes:** Brush (B), Eraser (E), Smudge (S) and Sculpt (O, which raises height; Alt lowers it).
+  - They paint on the 3D planet or on any flat map, round on the sphere, with size, hardness, flow and texture. [ and ] change the size.
+  - On a paint layer the brush paints the ticked channels (colour, height, roughness/metallic, emissive, clouds). On any other layer it paints the layer's mask.
+  - Alt+click picks a colour. Right-drag turns the planet; on a flat map it pans, and the wheel zooms.
+- **Undo:** Ctrl+Z / Ctrl+Shift+Z cover strokes and every setting.
+- **Documents:** `.dplanet` is JSON. Painted rasters are stored deflated, and images are kept as they came in. Ctrl+S saves, Ctrl+O opens. Every export writes `<Name>.dplanet` beside the maps, so a planet in the project's library opens again as layers.
+- **Old planets:** an old generator's `_params.json`, or a generated planet in the project without a `.dplanet`, opens as image layers (basecolor, emissive, clouds) with a paint layer on top.
+
+## Generators
+Each generator is a module in `app/generators/` that registers a layer type (its GLSL, its uniforms, its panel) in `window.GENERATORS`. The compositor and the layer editor pick them up, so a new generator is a new file and a `<script>` line.
+
+### Planet: a whole world from one menu
+**🌍 Planet…** in the Generators row opens a menu: a preset (Earth-like, Ocean world, Archipelago, Jungle, Desert, Tundra, Snowball, Mars-like, Airless moon, Lava world, Alien), a seed, **Randomize** (the preset, jittered), a live map with views (result, elevation, continents, plates, temperature, humidity, land cover) and its numbers (land, ice, mean temperature, land humidity, circulation cells), and ten tabs of settings: Body, Continents, Relief, Seabed, Oceans, Atmosphere, Climate, Life, Ice, Surface. **Create planet** replaces the document's layers with the planet's (Cancel brings them back); afterwards each planet layer's **Edit planet…** opens the menu on it again.
+
+One press makes five layers that share one set of settings (`doc.planets[id]`): **Terrain** (elevation, rock, the land guide), **Cover** (land cover), **Ocean**, **Ice** and **Clouds**. They stay ordinary layers: masks, opacity, painting over them, more layers on top.
+
+How it's built, on the GPU, from Earth's data (`scripts/planetdata/`, distilled into `app/data/earth-priors.js` and `app/data/earth-detail.png`):
+- **Elevation:** the Topobathy model below, then **hypsometry**: this planet's elevation quantiles mapped onto GEBCO's (Earth's share of shelves, plains, highlands), plus detail from 16 GEBCO patches (North Atlantic, 0.9 km/px) and craters.
+- **Climate:** annual sunlight by latitude for the tilt; a global temperature from the star's light, albedo and greenhouse; the equator-to-pole contrast from pressure and heat transport, fitted to WorldClim; circulation cells from the day length (Earth's 3; fast spinners more, slow ones 1) mapping each latitude to Earth's; humidity from WorldClim's coastal and interior profiles by distance to the sea and upwind fetch, minus rain shadows; lapse rate −4.1 °C/km (WorldClim on Earth's land).
+- **Cover:** TerraMesh (80,384 Sentinel-2 patches with Esri land cover and NDVI) as a table over temperature × humidity: shares of trees, wetland, grass, bare and snow, each with its Sentinel-2 colour; vividness, hue and patchiness on top. **Soil from rock colour** makes bare ground the rock's (Mars, moons) instead of Earth's.
+- **Ice** where it's cold enough and there is water to make it; **sea ice** from the sea's temperature; **clouds** in the circulation's bands.
+
+The data scripts run once, offline (Python 3 with numpy, scipy, h5py, numcodecs, Pillow; data in `PLANET_DATA`, default `C:\Users\caele\DerelictEmpires-PlanetaryData`): `worldclim.py`, `gebco.py`, `terramesh.py [workers]` (the slow one), then `build_priors.py`. Their outputs are checked in.
+
+Documents with a Topobathy layer open as a planet (Terrain + Ocean, the guide kept, hypsometry and detail off so it looks as it did).
+
+### Topobathy (the Planet's terrain)
+The elevation model, no longer its own button. It builds the surface's elevation above and below a datum (the continents' edge), on the sphere:
+
+- **Continents:** the **Land** share of the sphere's area holds exactly: the threshold is measured on the GPU each time a continent setting changes. Size, warp and coastline, plus **plates** (2–24 Voronoi cells with irregular edges, continental or oceanic crust, each turning about its own axis) that pull land onto continental crust.
+- **Land guide:** with the layer selected the brush paints a guide: land (white) or sea (black), X or Alt swaps, the eraser gives the place back to the generator. The coastline keeps the generator's detail. It is saved in the `.dplanet` and undone like paint. The layer's mask can still be painted ("Paint the mask").
+- **Topography:** an interior that rises inland, hills, **collision belts** (mountains where plates close), interior ranges, **rift valleys** (where plates open), plateaus (terraces).
+- **Bathymetry:** continental shelf (width, depth at the break), slope, abyssal plain with abyssal hills, **mid-ocean ridges** (where plates open), **trenches** (where they close), seamounts (they can break the surface as islands).
+- **Fluid:** nothing (a dry world: the ocean basins are dry lowland basins with their own colour), liquid (water and deep water), ice (frozen seas) or lava (glows). Its **level** is separate from the datum: below it leaves dry shelves and basins (partial seas), above it drowns the coasts. The height map can stay the seabed or be flattened to the surface.
+- **Height map:** datum + elevation × land relief above, datum − depth × sea depth below.
+- **Colour:** land by elevation, dry basins by depth, the fluid from shallow to deep (three gradients); roughness for each.
+- **Region:** "From the generator": land, mountain (above the mountain line), water, deep water, ice or lava, so Provinces splits land from sea by what it made.
+- **Show:** the result, elevation in grey (the fluid's shoreline in yellow), continents (land / sea) or plates and their boundaries (red closing, blue opening, yellow sliding).
+
+Templates: **Planet: <preset>** for each preset.
 
 ## What's the same
-- **Textures tab:** biomes, sliders, Export, Batch, Send to UE5 (the Claireon MCP link) and the keyboard shortcuts all work as before. The 3D preview is now the engine's render (below).
-- **Provinces tab:** works as before. Colony files come from the project's `data/colony_import`. The terrain list comes from `data/Colony_Management/Terrain`.
-- **Same pixels:** the generator is a line-by-line JavaScript port. `test/parity.js` asks the v5 exe for 38 planets (every preset plus edge cases, at 512 and 1024) and compares them. Every byte of basecolor, normal, ORM, emissive, clouds and the province class map is identical. Seeds and old `_params.json` files make the same planets.
+- **Export, Send to UE5, Batch:** they work as before. Batch now uses new seeds, or a random template, for each planet.
+- **Provinces tab:** land and sea come from the layers' regions. Colony files come from the project's `data/colony_import`, and the terrain list from `data/Colony_Management/Terrain`.
+- **The old generator:** it stays in `engine/` with its parity test (`test/parity.js`, byte-identical with the Go v5 exe). It is used only to open old `_params.json` files.
 
 ## The 3D preview: the Hyperborea engine's render
 The 3D view draws the planet as the engine does in a galaxy level. `app/engine-render.js` ports each part from the engine's source.
 
 - **Material:** the `.hbmat` that Export to Hyperborea would write, with the rim, lava glow and clouds set on the Hyperborea tab. It is compiled to GLSL like `MaterialGraph.cpp` compiles graphs to HLSL, with the same helper functions.
 - **Lighting:** Ogre-Next 3.0 PBS with the Default BRDF (GGX, height-correlated Smith, normalised Disney diffuse). Normal maps go in the PBS normal slot (DirectX), and emissive is added after lighting.
-- **Lights:** the star's point light (`Galaxy.cpp`: power 15, colour 1 0.92 0.8). Its strength depends on where the planet sits in the orbit bounds (Ogre's radius attenuation). The level's Environment sun is on top of that.
+- **Lights:** the star's point light (read from `Galaxy.cpp`: now power 3.5, colour 1 0.92 0.8). Its strength depends on where the planet sits in the orbit bounds (Ogre's radius attenuation). The level's Environment sun is on top of that.
 - **Ambient:** the Space sky's ambient (the Milky Way, nearly black), or the hemisphere ambient for levels without a Sky.
 - **Sky:** the Space sky's stars behind the planet.
 - **Post-processing:** the level's PostProcessSettings: exposure, saturation, contrast, tint, ACES, then sRGB.
@@ -29,7 +91,7 @@ Not shown: bloom (0 in the galaxy levels), screen-space AO and shadows.
 ## Export to Hyperborea (H, or the Hyperborea tab)
 Every export writes these files into the project (`Content/assets/...`):
 
-- `Textures/Planet_Textures/Generated/<Name>/`: `_basecolor`, `_normal` (DirectX), `_ORM`, plus `_Emissive` for lava and `_Clouds` for clouds. All are 24-bit TGA. There is also a `_params.json`, which also records the biome and the material options.
+- `Textures/Planet_Textures/Generated/<Name>/`: `_basecolor`, `_normal` (DirectX), `_ORM`, plus `_Emissive` for lava and `_Clouds` for clouds. All are 24-bit TGA. There is also `<Name>.dplanet`, the layer document, which also records the template and the material options.
 - `ue/Material/Planet_Material/Generated/<Name>.hbmat`: the planet master's graph (basecolor, ORM.G roughness, ORM.B metallic, normal, AtmosphereInner/OuterColor rim). It also adds Emissive × `EmissiveGlow` for lava, and the cloud map lerped over the ground through a Panner (`CloudOpacity`).
 
 Optionally, the planet type step can do one of these:
@@ -39,7 +101,7 @@ Optionally, the planet type step can do one of these:
 You can also set the type's **weight in each theme** (`Allowed_Planets`).
 
 The left side of the Hyperborea tab lists:
-- **Generated planets** in the project. Click one to load it back into the editor.
+- **Generated planets** in the project. Click one to open it in the layer editor.
 - **Planet types**. Click one to change its material or its theme weights.
 
 Safety:
@@ -50,22 +112,20 @@ Safety:
 - The Hyperborea editor caches textures it has already loaded. After re-exporting a name it showed, restart the editor or use a new name.
 
 ## Speed
-Generation runs on one worker thread per CPU, with shared memory. On 16 threads:
+On Windows the window uses ANGLE's OpenGL backend (`PR_ANGLE=default` for D3D11): D3D11 took about 40 s to compile the planet's shaders, OpenGL about 3 s.
 
-| Size | Time |
-|---|---|
-| 1024 × 512 preview | ~0.5 s |
-| 2048 export | ~2 s |
-| 4096 export | ~8 s |
-| 8192 export | ~30 s |
+The layers composite on the GPU, so editing is immediate at preview size. Exports render in strips: 2048 takes about 0.2 s, 4096 about 0.8 s and 8192 about 3 s, plus writing the files.
 
 ## Build and test
 ```
 npm install
 npm start                # run from source
-npm test                 # engine + Hyperborea export (scratch copy of the project, never the project itself)
+npm test                 # old engine, Hyperborea export (scratch copy of the project), material compiler, .dplanet format
 node test/parity.js      # pixel parity with Cellestial Bodies/planet/PlanetTextureRandomizer_v5.exe (no browser opens)
-node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer); scratch project + profile
+node test/planet.js [dir]     # the Planet menu: one press, the climate (Earth-like numbers), tilt, presets, Randomize, Cancel, save/open, strip exports, Topobathy migration
+node test/topobathy.js [dir]  # the planet's elevation: land share, dry worlds, fluids, the land guide, undo, save/open
+node test/priors.js      # (in npm test) the Earth priors and the climate curves
+node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer): layers, painting, masks, undo, save/open, exports; scratch project + profile
 npm run build-win        # then copy dist/...-win32-x64 over Tools/Derelict-Empires-Planet-Randomizer-6.0-win64
 node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
 ```
@@ -76,9 +136,18 @@ node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
   - `noise.js`, `gen.js`: the generator, in row stages
   - `pool.js`, `worker.js`: worker threads
   - `images.js`: TGA and PNG
-- `api.js`: every call the window makes, under the Go server's old endpoint names
+- `api.js`: every call the window makes, under the Go server's old endpoint names; exports write the maps the window rendered (`/api/stage`)
+- `docfile.js`: the `.dplanet` format
 - `hyperborea.js`: the project side
 - `colony.js`: colony JSON
 - `ue.js`: the UE5 link
 - `main.js`, `preload.js`: Electron
-- `app/`: the window. `index.html` and `provinces.js` come from the Go version; `hyperborea-ui.js` is the new tab; `engine-render.js` is the engine's render (graph compiler, PBS, sky, tone mapping).
+- `app/`: the window.
+  - `composer.js`: the GPU layer compositor and brushes.
+  - `layers-ui.js`: the layer editor (templates, panels, painting, undo, documents).
+  - `generators/`: generator layer types: `topobathy.js` (elevation), `planet-model.js` (settings, presets, climate curves), `planet-gpu.js` (the planet's fields and layers).
+  - `planet-menu.js`: the Planet menu.
+  - `data/`: the Earth priors and the GEBCO detail atlas.
+  - `engine-render.js`: the engine's render (graph compiler, PBS, sky, tone mapping).
+  - `hyperborea-ui.js`: the Hyperborea tab.
+  - `provinces.js`: from the Go version.

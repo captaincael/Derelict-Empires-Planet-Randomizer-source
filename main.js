@@ -2,7 +2,7 @@
 // The generator runs on worker threads here (engine/pool.js); the window asks for everything through one IPC
 // call, by the old Go server's endpoint names (api.js).
 //   --project "<Hyperborea project folder>"   (the Hyperborea editor's HyBrazil entry passes ${project})
-//   a _params.json on the command line is opened
+//   a .dplanet (layer document) or an old generator's _params.json on the command line is opened
 const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require("electron");
 const path = require("path");
 const fs = require("fs");
@@ -11,10 +11,14 @@ const { createApi } = require("./api");
 
 // Tests run with their own profile so they never touch the user's.
 if (process.env.PR_USER_DATA) app.setPath("userData", process.env.PR_USER_DATA);
+// WebGL through ANGLE's OpenGL backend: its shader compiles take a tenth of Direct3D 11's (the Planet generator's
+// layers: about 3 s against 40 s). PR_ANGLE=d3d11 (or default) puts it back.
+if (process.platform === "win32" && process.env.PR_ANGLE !== "default") app.commandLine.appendSwitch("use-angle", process.env.PR_ANGLE || "gl");
 
 const argv = process.argv.slice(app.isPackaged ? 1 : 2);
 const argProject = (() => { const i = argv.indexOf("--project"); return i >= 0 ? argv[i + 1] : null; })();
-const argParams = argv.find((a) => /\.json$/i.test(a) && fs.existsSync(a)) || null;
+const OPENS = /\.(dplanet|json)$/i;
+const argParams = argv.find((a) => OPENS.test(a) && fs.existsSync(a)) || null;
 
 const settingsFile = path.join(app.getPath("userData"), "settings.json");
 let settings = {};
@@ -33,8 +37,8 @@ app.on("second-instance", (_e, args) => {
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
   win.focus();
-  const f = args.slice(1).find((a) => /\.json$/i.test(a) && fs.existsSync(a));
-  if (f) win.webContents.send("openParams", { path: f, text: fs.readFileSync(f, "utf8") });
+  const f = args.slice(1).find((a) => OPENS.test(a) && fs.existsSync(a));
+  if (f) win.webContents.send("openParams", { path: f, text: "" });
 });
 
 ipcMain.handle("api", async (_e, route, body) => {
@@ -55,7 +59,7 @@ ipcMain.handle("saveFile", async (_e, o = {}) => {
 });
 ipcMain.handle("readText", (_e, p) => { try { return { path: p, text: fs.readFileSync(p, "utf8") }; } catch (err) { return { __error: err.message }; } });
 ipcMain.handle("confirm", (_e, o) => dialog.showMessageBoxSync(win, { type: o.type || "question", buttons: o.buttons || ["OK", "Cancel"], defaultId: 0, cancelId: (o.buttons || ["OK", "Cancel"]).length - 1, title: o.title || "Planet Randomizer", message: o.message, detail: o.detail || "" }));
-ipcMain.handle("argParams", () => (argParams ? { path: argParams, text: fs.readFileSync(argParams, "utf8") } : null));
+ipcMain.handle("argParams", () => (argParams ? { path: argParams, text: "" } : null));
 
 function create() {
   win = new BrowserWindow({

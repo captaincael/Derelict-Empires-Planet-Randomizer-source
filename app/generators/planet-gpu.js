@@ -1,0 +1,460 @@
+// The Planet generator on the GPU: the layer types one press makes (Terrain, Land cover, Ocean, Ice, Clouds) and the
+// fields they share, worked out once per change of the planet's settings in their prepare():
+//   E    (512 x 256): elevation e (-1..1, after the Earth hypsometry), continentality, the raw elevation
+//   LUT  (256 x 1):   the hypsometry: this planet's land / sea elevation quantiles -> GEBCO's
+//   O1/O2 (256 x 128): how much fluid is around, within about 4 and 16 degrees (lat-corrected blurs of the wet mask)
+//   CLIM (256 x 128): sea-level temperature (C), relative humidity, seasonal range (C), cloudiness
+// The layers read E and CLIM by the pixel's uv and take the elevation of what's below (a.a): paint on the terrain
+// and the snow, the cover and the shoreline follow it.
+(function () {
+'use strict';
+const G = window.GENERATORS = window.GENERATORS || {};
+const M = window.PLANET_MODEL;
+const TB = G.topobathy && G.topobathy.parts;
+if (!TB || !M) { console.error('planet-gpu.js needs topobathy.js and planet-model.js first'); return; }
+const K = () => window.ComposerConst;
+const EW = 512, EH = 256, CW = 256, CH = 128;
+const FLUIDS = {none: 0, liquid: 1, ice: 2, lava: 3};
+const VIEWS = {result: 0, elevation: 1, continents: 2, plates: 3, temperature: 4, humidity: 5, cover: 6};
+
+// ---------- the settings a layer reads ----------
+const planetOf = (doc, L) => (doc && doc.planets && L.params && doc.planets[L.params.planet]) || null;
+const terrainOf = (doc, id) => (doc.layers || []).find(l => l.type === 'planetTerrain' && l.params && l.params.planet === id) || null;
+// the Topobathy settings, with Tectonics scaling what the plates do
+function elevParams(P) {
+  const t = P.tectonics ?? 1, q = Object.assign({}, P);
+  for (const k of ['mountains', 'ranges', 'rifts', 'ridges', 'trenches']) q[k] = (P[k] ?? 0) * t;
+  q.plateSpeed = (P.plateSpeed ?? 1) * Math.min(1.5, 0.3 + 0.7 * t);
+  return q;
+}
+const fluidE = P => P.fluid === 'none' ? -2 : (P.fluidLevel ?? 0);
+const fluidH = P => (P.datum ?? 0.5) + ((P.fluidLevel ?? 0) > 0 ? (P.fluidLevel ?? 0) * (P.landRelief ?? 0.35) : (P.fluidLevel ?? 0) * (P.seaDepth ?? 0.3));
+
+// ---------- GLSL ----------
+const HYPSO = `
+uniform sampler2D uLut; uniform float uHypso;
+float hypso( float e ) {
+  if( uHypso <= 0.0 ) return e;
+  vec2 t = texture( uLut, vec2( clamp( abs( e ), 0.0, 1.0 ) * 255.0 / 256.0 + 0.5 / 256.0, 0.5 ) ).rg;
+  return mix( e, e >= 0.0 ? t.r : -t.g, uHypso ); }
+`;
+const E_FS = `
+out vec4 o;
+void main() { vec2 uv = mapUV(); vec3 P = sphereP( uv ); Plates pl = plates( P ); float cs = topoCs( uv, P, pl ); float e0 = topoElev( P, pl, cs );
+  o = vec4( hypso( e0 ), cs, e0, 1.0 ); }`;
+const WET_FS = `
+uniform sampler2D uE; uniform float uFluidE, uFluidOn; out vec4 o;
+void main() { float e = texture( uE, mapUV() ).r; float w = uFluidOn > 0.5 ? smoothstep( uFluidE + 0.01, uFluidE - 0.01, e ) : 0.0; o = vec4( w, w, w, 1.0 ); }`;
+const BLUR1_FS = `
+uniform sampler2D s; uniform vec2 dir; uniform float radDeg; out vec4 o;
+void main() {
+  vec2 uv = mapUV();
+  float r = dir.x > 0.5 ? radDeg / 360.0 * full.x / max( cos( latOf( uv ) ), 0.05 ) : radDeg / 180.0 * full.y;
+  r = min( r, dir.x > 0.5 ? full.x * 0.5 : full.y * 0.25 );
+  float sigma = max( r * 0.5, 0.3 ), st = max( r / 24.0, 1.0 ); vec4 a = vec4( 0.0 ); float ws = 0.0;
+  for( int i = -24; i <= 24; ++i ) { float d = float( i ) * st; if( abs( d ) > r * 1.5 + 0.5 ) continue;
+    float w = exp( -0.5 * d * d / ( sigma * sigma ) ); a += texture( s, local( dir * d ) ) * w; ws += w; }
+  o = a / ws; }`;
+const CURVES = `
+uniform sampler2D uCurA, uCurB;
+vec4 curA( float latDeg ) { return texture( uCurA, vec2( ( latDeg + 90.0 ) / 181.0 + 0.5 / 181.0, 0.5 ) ); }
+vec4 curB( float latDeg ) { return texture( uCurB, vec2( ( latDeg + 90.0 ) / 181.0 + 0.5 / 181.0, 0.5 ) ); }
+`;
+const CLIM_FS = CURVES + `
+uniform sampler2D uE, uO1, uO2; uniform float uPeakKm, uRainShadow, uMoist, uHydro, uAtmo;
+out vec4 o;
+void main() {
+  vec2 uv = mapUV(); float latR = latOf( uv ), lat = latR * 180.0 / PI;
+  vec4 A = curA( lat ), B = curB( lat );
+  float e = texture( uE, uv ).r, km = max( e, 0.0 ) * uPeakKm;
+  float near = texture( uO1, uv ).r, far = texture( uO2, uv ).r;
+  // upwind along the parallel: the fluid the air crossed, and the highest ground it had to climb
+  float u = A.a, dirx = u >= 0.0 ? -1.0 : 1.0, stepU = 2.0 / 360.0 / max( cos( latR ), 0.12 );
+  float fetch = 0.0, ws = 0.0, barrier = 0.0;
+  for( int i = 1; i <= 14; ++i ) {
+    vec2 q = vec2( uv.x + dirx * stepU * float( i ), uv.y );
+    float w = pow( 0.78, float( i ) ); fetch += texture( uO1, q ).r * w; ws += w;
+    barrier = max( barrier, max( texture( uE, q ).r, 0.0 ) * uPeakKm * pow( 0.94, float( i ) ) ); }
+  fetch /= ws;
+  float wind = abs( u );
+  float c = clamp( max( near, mix( near, fetch, 0.5 * wind ) ) + far * 0.12, 0.0, 1.0 );
+  c = smoothstep( 0.0, 0.85, c );
+  float shadow = smoothstep( 0.6, 3.0, barrier - km ) * uRainShadow * wind;
+  float rh = mix( A.b, A.g, c ) - shadow * 0.25;
+  rh = clamp( rh * pow( max( uMoist, 0.0 ), 0.7 ) * uHydro, 0.03, 1.0 );
+  float cl = clamp( B.b * ( 0.45 + 0.55 * rh / 0.72 ) + near * 0.06 - shadow * 0.2, 0.0, 1.0 ) * clamp( uHydro * 1.3, 0.0, 1.0 ) * uAtmo;
+  o = vec4( A.r, rh, mix( B.g, B.r, c ), cl ); }`;
+
+// what every planet layer has: the fields, the elevation of what's below, the temperature there
+const COMMON = `
+uniform sampler2D uE, uClim; uniform float uDatum, uLandRelief, uSeaDepth, uPeakKm, uLapse, uFluid, uFluidH, uFluidE; uniform int uPView;
+float elevOfH( float h ) { return h >= uDatum ? ( h - uDatum ) / max( uLandRelief, 1e-4 ) : ( h - uDatum ) / max( uSeaDepth, 1e-4 ); }
+float tempAt( vec2 uv, float h ) { return texture( uClim, uv ).r + uLapse * max( elevOfH( h ), 0.0 ) * uPeakKm; }
+vec3 hueShift( vec3 c, float deg, float sat, float bri ) { vec3 h = rgb2hsv( c ); h.x = fract( h.x + deg / 360.0 ); h.y = clamp( h.y * sat, 0.0, 1.0 ); h.z = clamp( h.z * ( 1.0 + bri ), 0.0, 1.0 ); return hsv2rgb( h ); }
+`;
+
+// Earth's relief as detail: GEBCO patches (data/earth-detail.png, 4 x 4), one per cell of a grid on each of three
+// planes, turned at random and blended over the cells: no tiling, no seam
+const DETAIL = `
+uniform sampler2D uEx; uniform float uExScale;
+float exPlane( vec2 q, int salt ) {
+  vec2 c = floor( q - 0.5 ), f = fract( q - 0.5 ), wf = f * f * ( 3.0 - 2.0 * f ); float s = 0.0;
+  for( int j = 0; j < 2; ++j ) for( int i = 0; i < 2; ++i ) {
+    vec2 cc = c + vec2( i, j ); vec3 r = rand3( ivec3( ivec2( cc ), salt ) );
+    int idx = int( r.x * 15.999 ); float an = r.y * 6.2831853, ca = cos( an ), sa = sin( an );
+    vec2 lq = q - ( cc + 0.5 ); lq = vec2( ca * lq.x - sa * lq.y, sa * lq.x + ca * lq.y );
+    vec2 t = clamp( lq * 0.45 + 0.5, 0.0, 1.0 ), tile = vec2( float( idx % 4 ), float( idx / 4 ) );
+    float w = ( i == 0 ? 1.0 - wf.x : wf.x ) * ( j == 0 ? 1.0 - wf.y : wf.y );
+    s += ( texture( uEx, ( tile + 0.02 + t * 0.96 ) / 4.0 ).r - 0.5 ) * w; }
+  return s; }
+float earthDetail( vec3 P ) {
+  vec3 w = pow( abs( P ), vec3( 4.0 ) ); w /= w.x + w.y + w.z; vec3 q = P * uExScale;
+  return exPlane( q.yz, 11 ) * w.x + exPlane( q.zx, 23 ) * w.y + exPlane( q.xy, 37 ) * w.z; }
+`;
+
+const TERRAIN = TB.LIB + TB.ELEV + HYPSO + COMMON + DETAIL + `
+uniform float uDetail, uCraters, uCrScale, uLandRough, uBasinRough;
+uniform int uGN2; uniform float uGP2[8]; uniform vec3 uGC2[8];
+vec3 basinGrad( float v ) {
+  if( uGN2 < 1 ) return vec3( v ); if( v <= uGP2[0] ) return uGC2[0];
+  for( int i = 1; i < 8; ++i ) { if( i >= uGN2 ) break; if( v <= uGP2[i] ) return mix( uGC2[i - 1], uGC2[i], ( v - uGP2[i - 1] ) / max( uGP2[i] - uGP2[i - 1], 1e-5 ) ); }
+  return uGC2[uGN2 - 1]; }
+vec3 plateHue( float h ) { return clamp( abs( fract( h + vec3( 0.0, 2.0 / 3.0, 1.0 / 3.0 ) ) * 6.0 - 3.0 ) - 1.0, 0.0, 1.0 ); }
+vec3 ramp( float t, vec3 a, vec3 b, vec3 c, vec3 d, vec3 e ) { t = clamp( t, 0.0, 1.0 ) * 4.0;
+  return t < 1.0 ? mix( a, b, t ) : t < 2.0 ? mix( b, c, t - 1.0 ) : t < 3.0 ? mix( c, d, t - 2.0 ) : mix( d, e, t - 3.0 ); }
+void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
+  Plates pl = plates( P );
+  float cs = topoCs( uv, P, pl );
+  float e = hypso( topoElev( P, pl, cs ) );
+  // Earth's relief: more of it in high ground, a little on the plains and the seabed
+  if( uDetail > 0.0 ) e += uDetail * earthDetail( P ) * ( e > 0.0 ? 0.05 + 0.3 * smoothstep( 0.04, 0.5, e ) : 0.03 );
+  if( uCraters > 0.0 ) e += uCraters * ( craterField( P * uCrScale + uSeedOff ) - 0.5 ) * 0.35;
+  e = clamp( e, -1.0, 1.0 );
+  float h = uDatum + ( e > 0.0 ? e * uLandRelief : e * uSeaDepth );
+  float aa = max( fwidth( e ) * 0.75, 1e-5 ), up = smoothstep( -aa, aa, e );
+  vec3 col = mix( basinGrad( max( -e, 0.0 ) ), gradient( max( e, 0.0 ) ), up );
+  float ro = mix( uBasinRough, uLandRough, up );
+  gRegion = e >= uMountLine ? 1.0 : 0.0;
+  if( uPView == 1 ) { col = vec3( e * 0.5 + 0.5 ); if( e < uFluidE && uFluid > 0.5 ) col *= vec3( 0.55, 0.75, 1.0 ); }
+  if( uPView == 2 ) col = cs >= 0.0 ? mix( vec3( 0.25, 0.2, 0.1 ), vec3( 1.0, 0.85, 0.4 ), clamp( cs, 0.0, 1.0 ) ) : mix( vec3( 0.1, 0.2, 0.3 ), vec3( 0.05, 0.25, 0.9 ), clamp( -cs, 0.0, 1.0 ) );
+  if( uPView == 3 ) { float conv = clamp( pl.conv * 1.5, -1.0, 1.0 );
+    col = plateHue( fract( float( pl.i1 ) * 0.618034 ) ) * ( uPl[pl.i1].w > 0.0 ? 0.75 : 0.35 ) + 0.1;
+    col = mix( col, conv > 0.15 ? vec3( 1.0, 0.15, 0.1 ) : conv < -0.15 ? vec3( 0.2, 0.6, 1.0 ) : vec3( 1.0, 0.9, 0.2 ), belt( pl.bd, 0.6 ) ); }
+  if( uPView == 4 ) { float t = tempAt( uv, max( h, uFluidH ) );
+    col = ramp( ( t + 40.0 ) / 80.0, vec3( 0.2, 0.1, 0.5 ), vec3( 0.3, 0.55, 1.0 ), vec3( 0.95 ), vec3( 0.95, 0.75, 0.2 ), vec3( 0.8, 0.1, 0.05 ) );
+    if( abs( t ) < 0.6 ) col = vec3( 0.0 ); }
+  if( uPView == 5 ) col = ramp( texture( uClim, uv ).g, vec3( 0.55, 0.3, 0.1 ), vec3( 0.85, 0.7, 0.35 ), vec3( 0.5, 0.75, 0.3 ), vec3( 0.15, 0.55, 0.45 ), vec3( 0.1, 0.25, 0.7 ) );
+  m = Mat( col, h, ro, 0.0, vec3( 0.0 ), 0.0 ); }`;
+
+const COVER = COMMON + `
+uniform vec3 uSeedOff;
+uniform sampler2D uCovF, uCovG, uCovM, uCovK; uniform vec3 uCovT, uCovH;
+uniform float uLife, uVegDensity, uVegHue, uVegSat, uVegBright, uSoilHue, uSoilSat, uSoilBright, uPatch, uRealism, uLandRough, uVivid, uBright, uSoilRock;
+vec2 tab( float T, float rh ) { return vec2( clamp( ( rh - uCovH.x ) / ( uCovH.y - uCovH.x ), 0.5 / uCovH.z, 1.0 - 0.5 / uCovH.z ),
+                                            clamp( ( T - uCovT.x ) / ( uCovT.y - uCovT.x ), 0.5 / uCovT.z, 1.0 - 0.5 / uCovT.z ) ); }
+vec3 coverCol( float T, int i ) { return texture( uCovK, vec2( clamp( ( T - uCovT.x ) / ( uCovT.y - uCovT.x ), 0.5 / uCovT.z, 1.0 - 0.5 / uCovT.z ), ( float( i ) + 0.5 ) / 5.0 ) ).rgb; }
+void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
+  float h = a.a, e = elevOfH( h );
+  float aa = max( fwidth( h ) * 0.75, 1e-6 );
+  float land = uFluid > 0.5 ? smoothstep( uFluidH - aa, uFluidH + aa, h ) : 1.0 - 0.7 * smoothstep( 0.02, 0.25, -e );
+  vec4 cl = texture( uClim, uv );
+  float T = cl.r + uLapse * max( e, 0.0 ) * uPeakKm, rh = cl.g;
+  vec2 t = tab( T, rh );
+  vec4 f = texture( uCovF, t ), g = texture( uCovG, t ); vec3 mean = texture( uCovM, t ).rgb;
+  // the shares: trees, wetland, grass (crops and rangeland), bare, snow
+  float snow = g.r * smoothstep( 0.12, 0.4, rh ), vf = clamp( uLife * uVegDensity, 0.0, 2.0 );   // snow needs moisture: dry cold worlds stay bare
+  vec3 veg = f.rgb * vf; float vs = veg.r + veg.g + veg.b, room = max( 1.0 - snow, 0.0 );
+  if( vs > room ) { veg *= room / vs; vs = room; }
+  // steep and high ground is rock
+  float slope = slopeAt( uv ), rock = clamp( smoothstep( 0.5, 1.6, slope ) * 0.85 + smoothstep( 0.45, 0.9, e ) * 0.5, 0.0, 1.0 );
+  veg *= 1.0 - rock; vs = veg.r + veg.g + veg.b;
+  float bare = max( 1.0 - snow - vs, 0.0 );
+  // patches: each cover comes and goes with its own noise
+  vec3 p = P * 22.0 + uSeedOff;
+  vec4 n = vec4( fbm( p, 5, 2.0, 0.5 ), fbm( p + vec3( 5.1, 2.3, 8.8 ), 5, 2.0, 0.5 ), fbm( p * 1.7 + vec3( 1.9, 7.4, 3.3 ), 5, 2.0, 0.5 ), fbm( p * 0.8 + vec3( 9.2, 4.6, 0.4 ), 5, 2.0, 0.5 ) );
+  vec4 w = vec4( veg, bare ) * max( vec4( 0.0 ), 1.0 + uPatch * 2.2 * n );
+  float ws = w.x + w.y + w.z + w.w;
+  w = ws > 1e-4 ? w * ( 1.0 - snow ) / ws : vec4( 0.0, 0.0, 0.0, 1.0 - snow );
+  // Sentinel-2's medians take in dry seasons and bare fields; the climate's NDVI says how green its plants are:
+  // the covers lean toward a canopy's colour (reflectance about 0.035, 0.075, 0.03) as far as NDVI says
+  float gr = smoothstep( 0.2, 0.75, g.g ) * 0.75; const vec3 leaf = vec3( 0.21, 0.31, 0.19 );
+  vec3 cT = hueShift( mix( coverCol( T, 0 ), leaf * 0.85, gr ), uVegHue, uVegSat, uVegBright ), cW = hueShift( mix( coverCol( T, 1 ), leaf, gr ), uVegHue, uVegSat, uVegBright );
+  vec3 cG = hueShift( mix( coverCol( T, 2 ), leaf * 1.15, gr * 0.85 ), uVegHue, uVegSat, uVegBright );
+  vec3 cB = hueShift( mix( coverCol( T, 3 ), a.rgb, max( rock * 0.8, uSoilRock ) ), uSoilHue, uSoilSat, uSoilBright );   // bare ground: Earth's, or the planet's own rock
+  vec3 col = cT * w.x + cW * w.y + cG * w.z + cB * w.w + coverCol( T, 4 ) * snow;
+  // the table's own mean colour (Sentinel-2 over Earth's land in that climate), where it applies
+  float same = uLife * clamp( 1.0 - abs( uVegDensity - 1.0 ), 0.0, 1.0 ) * ( 1.0 - rock );
+  vec3 meanS = mix( mean, hueShift( mean, uVegHue, uVegSat, uVegBright ), clamp( vs * 1.5, 0.0, 1.0 ) );
+  col = mix( col, meanS, uRealism * same * ( 1.0 - 0.5 * uPatch ) );
+  col = hueShift( col, 0.0, uVivid, uBright );
+  col *= 0.9 + 0.2 * ( 0.5 + 0.5 * fbm( P * 90.0 + uSeedOff, 4, 2.0, 0.5 ) );
+  float ro = dot( w, vec4( 0.95, 0.75, 0.9, uLandRough ) ) + snow * 0.6;
+  m = Mat( clamp( col, 0.0, 1.0 ), h, ro, 0.0, vec3( 0.0 ), 0.0 );
+  if( uPView == 6 ) m.col = vec3( 0.1, 0.45, 0.12 ) * w.x + vec3( 0.2, 0.6, 0.6 ) * w.y + vec3( 0.65, 0.8, 0.3 ) * w.z + vec3( 0.8, 0.65, 0.45 ) * w.w + vec3( 1.0 ) * snow;
+  float on = ( uPView == 0 || uPView == 6 ) ? land : 0.0;
+  k = Cov( on, 0.0, on, 0.0, 0.0 ); }`;
+
+const OCEAN = COMMON + `
+uniform vec3 uSeedOff;
+uniform float uFlatten, uDeepAt, uFluidRough; uniform vec3 uFluidEm;
+void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
+  float h = a.a, aa = max( fwidth( h ) * 0.75, 1e-6 );
+  float wt = uFluid > 0.5 ? smoothstep( uFluidH + aa, uFluidH - aa, h ) : 0.0;
+  float depth = ( uFluidH - h ) / max( uSeaDepth, 1e-4 );
+  vec3 col = gradient( clamp( depth / max( uFluidE + 1.0, 0.05 ), 0.0, 1.0 ) );
+  vec3 em = uFluid > 2.5 ? uFluidEm : vec3( 0.0 );
+  m = Mat( col, uFlatten > 0.5 ? max( h, uFluidH ) : h, uFluidRough, 0.0, em, 0.0 );
+  if( uPView != 0 && uPView != 6 ) wt = 0.0;
+  k = Cov( wt, uFlatten > 0.5 ? wt : 0.0, wt, wt, 0.0 );
+  if( wt > 0.5 ) gRegion = uFluid < 1.5 ? ( depth > uDeepAt ? 3.0 : 2.0 ) : uFluid < 2.5 ? 4.0 : 5.0; }`;
+
+const ICE = COMMON + `
+uniform vec3 uSeedOff;
+uniform vec3 uIceCol; uniform float uPolarIce, uIceLine, uSeaIce, uSeaIceT, uIceRough, uIceEdge;
+void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
+  float h = a.a, rg = b.a;
+  bool wet = abs( rg - 2.0 ) < 0.5 || abs( rg - 3.0 ) < 0.5;
+  vec4 cl = texture( uClim, uv );
+  float T = wet ? cl.r : tempAt( uv, h ), tr = cl.b;
+  float n = fbm( P * 7.0 + uSeedOff * 0.3, 6, 2.0, 0.55 ) * uIceEdge * 8.0;
+  // permanent ice: the warmest month stays below the ice line; sea ice: the year's mean below its threshold
+  float landIce = wet ? 0.0 : uPolarIce * smoothstep( uIceLine + 1.5, uIceLine - 1.5, T + tr * 0.25 + n ) * smoothstep( 0.03, 0.12, cl.g );   // and water to build it
+  float seaIce = wet ? uSeaIce * smoothstep( uSeaIceT + 1.5, uSeaIceT - 1.5, T + n * 0.6 ) : 0.0;
+  float cov = max( landIce, seaIce );
+  vec3 col = uIceCol * ( 0.94 + 0.08 * fbm( P * 40.0, 4, 2.0, 0.5 ) );
+  if( seaIce > landIce ) col *= vec3( 0.9, 0.95, 1.0 );
+  m = Mat( clamp( col, 0.0, 1.0 ), h, seaIce > landIce ? uIceRough * 0.75 : uIceRough, 0.0, vec3( 0.0 ), 0.0 );
+  if( uPView != 0 && uPView != 6 ) cov = 0.0;
+  k = Cov( cov, 0.0, cov, 0.0, 0.0 );
+  if( cov > 0.5 ) gRegion = 4.0; }`;
+
+const CLOUDS = COMMON + `
+uniform vec3 uSeedOff;
+uniform float uCover, uCScale, uCStretch, uCSwirl, uCSharp; uniform vec3 uCOff;
+void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
+  float base = texture( uClim, uv ).a;
+  vec3 p = vec3( P.x, P.y * uCStretch, P.z ) * uCScale + uCOff;
+  p += uCSwirl * vec3( fbm( p * 0.6 + vec3( 5.2, 1.3, 7.1 ), 4, 2.0, 0.5 ), fbm( p * 0.6 + vec3( 1.7, 9.2, 3.4 ), 4, 2.0, 0.5 ), fbm( p * 0.6 + vec3( 8.3, 2.8, 6.6 ), 4, 2.0, 0.5 ) );
+  float v = 0.5 + 0.5 * fbm( p, 8, 2.0, 0.5 );
+  float f = clamp( uCover * base * 1.6, 0.0, 1.0 );   // the share of sky covered here
+  float thr = 0.5 + 0.3 * ( 1.0 - 2.0 * f ), s = 0.12 / max( uCSharp, 0.1 );
+  float cv = f <= 0.001 ? 0.0 : smoothstep( thr - s, thr + s, v );
+  m.cl = cv;
+  k = Cov( 0.0, 0.0, 0.0, 0.0, uPView == 0 ? 1.0 : 0.0 ); }`;
+
+// ---------- the fields ----------
+let detailImg = null, detailReady = false;
+try {
+  detailImg = new Image();
+  detailImg.onload = () => { detailReady = true; if (window.LAYERS && window.LAYERS._debug) window.LAYERS._debug.requestCompose(0); };
+  detailImg.src = 'data/earth-detail.png';
+} catch (e) { detailImg = null; }
+function detailTex(c) {
+  if (c.planetDetail) return c.planetDetail;
+  if (!detailReady) { c.planetGray = c.planetGray || c.tex(1, 1, 'rgba8', new Uint8Array([128, 128, 128, 255])); return c.planetGray; }
+  const gl = c.gl, t = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, detailImg);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  t.w = detailImg.width; t.h = detailImg.height; t.fmt = 'rgba8';
+  return (c.planetDetail = t);
+}
+function tables(c) {
+  if (c.planetTables) return c.planetTables;
+  const T = M.coverTables();
+  if (!T) return null;
+  const mk = (w, h, data) => c.tex(w, h, 'rgba32f', data, {clampS: true});
+  return (c.planetTables = {F: mk(T.NH, T.NT, T.F), G: mk(T.NH, T.NT, T.G), M: mk(T.NH, T.NT, T.M), K: mk(T.NT, 5, T.K), t: T.t, h: T.h});
+}
+const ELEV_KEYS = ['seed', 'plates', 'plateSpeed', 'landFraction', 'continentScale', 'continentWarp', 'coastRoughness', 'plateInfluence', 'plateWarp', 'tectonics',
+  'lowlands', 'uplift', 'hills', 'hillScale', 'mountains', 'mountainWidth', 'ranges', 'rifts', 'plateaus', 'plateauSteps', 'shelfWidth', 'shelfDepth', 'slopeWidth',
+  'abyssDepth', 'abyssHills', 'ridges', 'trenches', 'seamounts'];
+const progE = c => c.prog('planet:E', K().HEAD + K().NOISE + TB.LIB + TB.ELEV + HYPSO + E_FS);
+function elevDraw(c, P, st, guideL, lut, hyp, W, H, t) {
+  c.use(progE(c));
+  TB.elevUniforms(c, elevParams(P), st, guideL);
+  c.sampler('uLut', lut || c.zero); c.u1f('uHypso', hyp);
+  c.draw([t], W, H, {fullW: W, fullH: H, offY: 0});
+}
+// the hypsometry: this planet's elevations (unguided, 256 x 128) -> GEBCO's at the same area quantile
+function hypsoLut(c, P, st) {
+  const key = JSON.stringify(ELEV_KEYS.map(k => P[k]));
+  c.planetLuts = c.planetLuts || new Map();
+  if (c.planetLuts.has(key)) return c.planetLuts.get(key);
+  const W = 256, H = 128, t = c.tex(W, H, 'rgba32f', null, {nearest: true});
+  elevDraw(c, P, st, null, null, 0, W, H, t);
+  const f = c.readFloat(t, 0, 0, W, H); c.free(t);
+  const land = [], sea = [];
+  for (let y = 0; y < H; y++) { const w = Math.cos(((y + 0.5) / H - 0.5) * Math.PI); for (let x = 0; x < W; x++) { const e = f[(y * W + x) * 4]; (e >= 0 ? land : sea).push([Math.abs(e), w]); } }
+  const E = window.EARTH_PRIORS, lut = new Float32Array(256 * 4);
+  const curve = (arr, ref) => {   // e (0..1) -> the reference elevation at its quantile, normalised to the reference's top
+    const out = new Float32Array(256);
+    if (!arr.length || !ref) { for (let i = 0; i < 256; i++) out[i] = i / 255; return out; }
+    arr.sort((a, b) => a[0] - b[0]);
+    let tot = 0; for (const v of arr) tot += v[1];
+    const top = ref[ref.length - 1] || 1, emax = Math.max(arr[arr.length - 1][0], 1e-3);
+    let j = 0, acc = 0;
+    for (let i = 0; i < 256; i++) {
+      const e = i / 255 * emax;
+      while (j < arr.length && arr[j][0] <= e) { acc += arr[j][1]; j++; }
+      const q = Math.min(1, acc / tot) * (ref.length - 1), q0 = Math.floor(q), q1 = Math.min(ref.length - 1, q0 + 1);
+      out[i] = (ref[q0] + (ref[q1] - ref[q0]) * (q - q0)) / top * emax;
+    }
+    // the LUT is indexed by e / 1, not e / emax: re-sample
+    const o2 = new Float32Array(256);
+    for (let i = 0; i < 256; i++) { const e = i / 255, x = Math.min(255, e / emax * 255), x0 = Math.floor(x), x1 = Math.min(255, x0 + 1); o2[i] = e > emax ? out[255] + (e - emax) : out[x0] + (out[x1] - out[x0]) * (x - x0); }
+    return o2;
+  };
+  const L = curve(land, E && E.relief.hypsoLand), S = curve(sea, E && E.relief.hypsoSea);
+  for (let i = 0; i < 256; i++) lut.set([L[i], S[i], 0, 1], i * 4);
+  const tex = c.tex(256, 1, 'rgba32f', lut, {clampS: true});
+  if (c.planetLuts.size > 24) { for (const t2 of c.planetLuts.values()) c.free(t2); c.planetLuts.clear(); }
+  c.planetLuts.set(key, tex);
+  return tex;
+}
+function blur(c, src, dst, tmp, W, H, rad) {
+  const p = c.prog('planet:blur', K().HEAD + BLUR1_FS);
+  c.use(p); c.sampler('s', src); c.u2f('dir', 1, 0); c.u1f('radDeg', rad); c.draw([tmp], W, H, {fullW: W, fullH: H, offY: 0});
+  c.use(p); c.sampler('s', tmp); c.u2f('dir', 0, 1); c.u1f('radDeg', rad); c.draw([dst], W, H, {fullW: W, fullH: H, offY: 0});
+}
+// The fields of a planet: cached per planet and settings; with a painted land guide, once per compose.
+function fields(c, doc, L) {
+  const P = planetOf(doc, L);
+  if (!P) return null;
+  const id = L.params.planet, tl = terrainOf(doc, id), guide = tl ? c.paintTex(tl, 'pa', false) : null;
+  const fk = JSON.stringify(Object.keys(P).filter(k => !M.COLOUR_ONLY.has(k)).sort().map(k => [k, P[k]])) + (guide ? '#g' + (c.frame | 0) : '');
+  c.planetFields = c.planetFields || new Map();
+  const old = c.planetFields.get(id);
+  if (old && old.key === fk) return old;
+  const EP = elevParams(P), st = TB.thresholds(c, EP), lut = hypsoLut(c, EP, st);
+  const F = old || {E: c.tex(EW, EH, 'rgba32f', null), wet: c.tex(CW, CH, 'rgba16f', null), O1: c.tex(CW, CH, 'rgba16f', null), O2: c.tex(CW, CH, 'rgba16f', null),
+    tmp: c.tex(CW, CH, 'rgba16f', null), C: c.tex(CW, CH, 'rgba32f', null), curA: null, curB: null};
+  elevDraw(c, P, st, tl, lut, P.hypsometry ?? 0.6, EW, EH, F.E);
+  c.use(c.prog('planet:wet', K().HEAD + WET_FS));
+  c.sampler('uE', F.E); c.u1f('uFluidE', fluidE(P)); c.u1f('uFluidOn', P.fluid === 'none' ? 0 : 1);
+  c.draw([F.wet], CW, CH, {fullW: CW, fullH: CH, offY: 0});
+  blur(c, F.wet, F.O1, F.tmp, CW, CH, 4);
+  blur(c, F.wet, F.O2, F.tmp, CW, CH, 16);
+  const cv = M.curves(P);
+  c.free(F.curA); c.free(F.curB);
+  F.curA = c.tex(181, 1, 'rgba32f', cv.A, {clampS: true}); F.curB = c.tex(181, 1, 'rgba32f', cv.B, {clampS: true});
+  c.use(c.prog('planet:clim', K().HEAD + CLIM_FS));
+  c.sampler('uE', F.E); c.sampler('uO1', F.O1); c.sampler('uO2', F.O2); c.sampler('uCurA', F.curA); c.sampler('uCurB', F.curB);
+  c.u1f('uPeakKm', P.peakKm ?? 8.8); c.u1f('uRainShadow', P.rainShadow ?? 1); c.u1f('uMoist', P.moisture ?? 1);
+  c.u1f('uHydro', {none: 0.3, liquid: 1, ice: 0.55, lava: 0.2}[P.fluid] ?? 1);
+  c.u1f('uAtmo', Math.min(1, Math.max(0, (P.pressure ?? 1) / 0.05)));
+  c.draw([F.C], CW, CH, {fullW: CW, fullH: CH, offY: 0});
+  F.key = fk; F.st = st; F.lut = lut; F.cells = cv.n; F.tg = cv.tg;
+  c.planetFields.set(id, F);
+  return F;
+}
+
+// ---------- binding ----------
+function common(c, doc, L, F) {
+  const P = planetOf(doc, L);
+  c.sampler('uE', F.E); c.sampler('uClim', F.C);
+  c.u1f('uDatum', P.datum ?? 0.5); c.u1f('uLandRelief', P.landRelief ?? 0.35); c.u1f('uSeaDepth', P.seaDepth ?? 0.3);
+  c.u1f('uPeakKm', P.peakKm ?? 8.8); c.u1f('uLapse', P.lapse ?? -5.5);
+  c.u1f('uFluid', FLUIDS[P.fluid] ?? 1); c.u1f('uFluidH', fluidH(P)); c.u1f('uFluidE', fluidE(P));
+  c.u1i('uPView', VIEWS[P.view] ?? 0);
+  c.gl.uniform1ui(c.L('seedU'), K().seedOf(P.seed ?? 1));
+  const s = K().seedOf((P.seed ?? 1) + 311);
+  c.u3f('uSeedOff', [(s & 1023) / 10.24, ((s >>> 10) & 1023) / 10.24, ((s >>> 20) & 1023) / 10.24]);
+  return P;
+}
+const hex3 = h => K().hex3(h);
+const BINDS = {
+  planetTerrain(c, doc, L, F) {
+    const P = planetOf(doc, L);
+    TB.elevUniforms(c, elevParams(P), F.st, L);
+    common(c, doc, L, F);
+    c.sampler('uLut', F.lut); c.u1f('uHypso', P.hypsometry ?? 0.6);
+    c.sampler('uEx', detailTex(c)); c.u1f('uExScale', (P.radiusKm ?? 6371) / 107 / Math.max(P.detailScale ?? 1, 0.05)); c.u1f('uDetail', P.earthDetail ?? 0.5);
+    c.u1f('uCraters', P.craters ?? 0); c.u1f('uCrScale', P.craterScale ?? 6);
+    c.u1f('crDensity', 0.5); c.u1f('crDepth', P.craterDepth ?? 0.6); c.u1f('crRim', (P.craterDepth ?? 0.6) * 0.5);
+    c.u1f('uMountLine', P.mountainLine ?? 0.45); c.u1f('uLandRough', P.landRough ?? 0.85); c.u1f('uBasinRough', P.basinRough ?? 0.85);
+    c.gradient(P.gradient); c.gradient(P.basinGradient, '2');
+  },
+  planetCover(c, doc, L, F) {
+    const P = common(c, doc, L, F), T = tables(c);
+    if (T) { c.sampler('uCovF', T.F); c.sampler('uCovG', T.G); c.sampler('uCovM', T.M); c.sampler('uCovK', T.K); c.u3f('uCovT', T.t); c.u3f('uCovH', T.h); }
+    c.u1f('uLife', P.life === false ? 0 : 1); c.u1f('uVegDensity', P.vegDensity ?? 1); c.u1f('uVegHue', P.vegHue ?? 0); c.u1f('uVegSat', P.vegSat ?? 1); c.u1f('uVegBright', P.vegBright ?? 0);
+    c.u1f('uSoilHue', P.soilHue ?? 0); c.u1f('uSoilSat', P.soilSat ?? 1); c.u1f('uSoilBright', P.soilBright ?? 0);
+    c.u1f('uPatch', P.patchiness ?? 0.6); c.u1f('uRealism', P.realism ?? 0.3); c.u1f('uLandRough', P.landRough ?? 0.85); c.u1f('uVivid', P.vivid ?? 1.5); c.u1f('uSoilRock', P.soilRock ?? 0.15); c.u1f('uBright', P.brightness ?? 0.15);
+  },
+  planetOcean(c, doc, L, F) {
+    const P = common(c, doc, L, F);
+    c.u1f('uFlatten', P.flatten === false ? 0 : 1); c.u1f('uDeepAt', P.deepAt ?? 0.15); c.u1f('uFluidRough', P.fluidRough ?? 0.15);
+    c.u3f('uFluidEm', hex3(P.fluidEmissive || '#000000').map(v => v * (P.fluidGlow ?? 1)));
+    c.gradient(P.fluidGradient);
+  },
+  planetIce(c, doc, L, F) {
+    const P = common(c, doc, L, F);
+    c.u3f('uIceCol', hex3(P.iceColor || '#eef3f8')); c.u1f('uPolarIce', P.polarIce === false ? 0 : 1); c.u1f('uIceLine', P.iceLine ?? -3);
+    c.u1f('uSeaIce', P.seaIce === false || P.fluid !== 'liquid' ? 0 : 1); c.u1f('uSeaIceT', P.seaIceT ?? -8); c.u1f('uIceRough', P.iceRough ?? 0.45); c.u1f('uIceEdge', P.iceEdge ?? 0.5);
+  },
+  planetClouds(c, doc, L, F) {
+    const P = common(c, doc, L, F);
+    c.u1f('uCover', P.cloudCover ?? 0.55); c.u1f('uCScale', P.cloudScale ?? 2.6); c.u1f('uCStretch', P.cloudStretch ?? 2.2); c.u1f('uCSwirl', P.cloudSwirl ?? 1.1); c.u1f('uCSharp', P.cloudSharp ?? 1);
+    const s = K().seedOf((P.seed ?? 1) + 977); c.u3f('uCOff', [(s & 1023) / 10.24, ((s >>> 10) & 1023) / 10.24, ((s >>> 20) & 1023) / 10.24]);
+  },
+};
+
+// ---------- the layer types ----------
+const editRow = (H) => ({t: 'btn', l: '🌍 Edit planet…', fn: (l) => window.PLANET_MENU && window.PLANET_MENU.open('edit', l.params.planet)});
+const TYPES = {
+  planetTerrain: {label: 'Terrain', icon: '⛰', glsl: TERRAIN, ch: {color: true, height: true, rough: true, emissive: false, clouds: false}, region: 'auto', guide: true,
+    hint: 'The planet\'s elevation: continents and plates, relief tuned to Earth\'s (GEBCO hypsometry and detail), the seabed. Paint the land guide with the brush (B).'},
+  planetCover: {label: 'Land cover', icon: '🌿', glsl: COVER, ch: {color: true, height: false, rough: true, emissive: false, clouds: false}, region: '',
+    hint: 'Forest, wetland, grassland, bare ground and snow from each place\'s climate, in the shares and colours Earth has them (TerraMesh: Sentinel-2 and Esri land cover, joined with WorldClim).'},
+  planetOcean: {label: 'Ocean', icon: '🌊', glsl: OCEAN, ch: {color: true, height: true, rough: true, emissive: true, clouds: false}, region: 'auto',
+    hint: 'The fluid (water, ice or lava) filling everything below its level. Reads the height below it: sculpting raises islands out of it.'},
+  planetIce: {label: 'Ice', icon: '❄', glsl: ICE, ch: {color: true, height: false, rough: true, emissive: false, clouds: false}, region: 'auto',
+    hint: 'Ice caps and glaciers where the warmest month stays below the ice line, and sea ice where the year is cold enough.'},
+  planetClouds: {label: 'Clouds', icon: '☁', glsl: CLOUDS, ch: {color: false, height: false, rough: false, emissive: false, clouds: true}, region: '',
+    hint: 'Clouds where the air is wet: the tropical rain belt, the storm tracks, the coasts; clear over the subtropical deserts.'},
+};
+for (const [k, t] of Object.entries(TYPES)) {
+  G[k] = {
+    label: t.label, icon: t.icon, hidden: true, guide: !!t.guide, planet: true,
+    glsl: t.glsl, prepare: (c, doc, L) => fields(c, doc, L),
+    bind: (c, doc, L, F) => { if (F) BINDS[k](c, doc, L, F); else c.u1f('uOpacity', 0); },   // no settings: the layer changes nothing
+    specs: (H, l) => [editRow(H), {t: 'n', l: 'Every setting of the planet is in its menu. This layer\'s blend, opacity, mask and region work as on any layer.'}],
+    defaults: () => ({}),
+    make: () => ({channels: Object.assign({}, t.ch), region: t.region, params: {planet: ''}}),
+    hint: t.hint,
+  };
+}
+
+// ---------- the group one press makes ----------
+const ORDER = ['planetTerrain', 'planetCover', 'planetOcean', 'planetIce', 'planetClouds'];
+function makeGroup(makeLayer, id) {
+  return ORDER.map(t => makeLayer(t, {name: TYPES[t].label, params: {planet: id}}));
+}
+// stats for the menu: land, water, ice, mean temperature, from the fields (CPU read of 256 x 128)
+function stats(c, doc, id) {
+  const F = c.planetFields && c.planetFields.get(id), P = doc.planets && doc.planets[id];
+  if (!F || !P) return null;
+  const C = c.readFloat(F.C, 0, 0, CW, CH), Ev = c.readFloat(F.E, 0, 0, EW, EH);
+  const fe = fluidE(P), wetOn = P.fluid !== 'none';
+  let tot = 0, land = 0, T = 0, Tl = 0, ice = 0, rhL = 0, cold = 0, hot = 0;
+  for (let y = 0; y < CH; y++) {
+    const w = Math.cos(((y + 0.5) / CH - 0.5) * Math.PI);
+    for (let x = 0; x < CW; x++) {
+      const i = (y * CW + x) * 4, e = Ev[((y * 2) * EW + x * 2) * 4], wet = wetOn && e < fe;
+      const t = C[i] + (wet ? 0 : (P.lapse ?? -5.5) * Math.max(e, 0) * (P.peakKm ?? 8.8)), tr = C[i + 2];
+      tot += w; T += t * w;
+      if (!wet) { land += w; Tl += t * w; rhL += C[i + 1] * w; if (P.polarIce !== false && t + tr * 0.25 < (P.iceLine ?? -3) && C[i + 1] > 0.075) ice += w; }
+      else if (P.seaIce !== false && P.fluid === 'liquid' && t < (P.seaIceT ?? -8)) ice += w;
+      if (t < -20) cold += w; if (t > 30) hot += w;
+    }
+  }
+  return {land: land / tot, meanT: T / tot, landT: land ? Tl / land : 0, landRH: land ? rhL / land : 0, ice: ice / tot, cells: F.cells, tg: F.tg};
+}
+
+if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)
+window.PLANET_GPU = {ORDER, makeGroup, stats, fields, planetOf, terrainOf, TYPES};
+})();
