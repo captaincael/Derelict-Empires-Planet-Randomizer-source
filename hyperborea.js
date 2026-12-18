@@ -3,9 +3,12 @@
 //
 // What the game reads (Source/Derelict_Empires/Galaxy/SystemGen.cpp, PlanetData.h):
 //   a planet type   data/Procedural_Generation/planets/DataAssets/Planet_Types/<Name>_Type.hbdata
-//                   (DEData::PlanetTypeAsset; its PlanetMaterial is the planet's look)
-//   a theme         data/Procedural_Generation/Themes/<Theme>.hbdata (DEData::SectorTheme_DataAsset): which
-//                   planet types spawn in a sector, by Weight
+//                   (DE::PlanetType; its Material is the planet's look)
+//   a theme         data/Procedural_Generation/Themes/<Theme>.hbdata (DE::SectorTheme): which planet types spawn
+//                   in a sector, Planets[] by Weight
+// (Files from before the game owned these types, DEData::PlanetTypeAsset {PlanetType: {TypeName, PlanetMaterial,
+// ScaleRange, ...}} and DEData::SectorTheme_DataAsset {Allowed_Planets}, are still listed but never written: the
+// game no longer reads them.)
 //   a material      .hbmat, a node graph (Hyperborea's src/MaterialGraph.cpp; the planet master as converted by
 //                   Tools/ConvertUEData/make_body_materials.py)
 // Asset references are paths relative to Content/assets.
@@ -27,6 +30,13 @@ const TEX_DIR = "Textures/Planet_Textures/Generated";
 const MAT_DIR = "ue/Material/Planet_Material/Generated";
 const PLANET_MAT_ROOT = "ue/Material/Planet_Material";
 const COLONY_DIR = "data/colony_import";
+const PLANET_TYPE = "DE::PlanetType", THEME_TYPE = "DE::SectorTheme";
+const OLD_PLANET_TYPE = "DEData::PlanetTypeAsset", OLD_THEME_TYPE = "DEData::SectorTheme_DataAsset";
+function needType(d, want, rel, what) {
+  if (d.type === want) return;
+  const old = d.type === OLD_PLANET_TYPE || d.type === OLD_THEME_TYPE;
+  throw new Error(rel + (old ? ` is in the old UE format (${d.type}); the game reads ${want} now` : ` is not a ${what}`));
+}
 const TERRAIN_DIR = "data/Colony_Management/Terrain";
 
 // ---------- the project ----------
@@ -128,10 +138,12 @@ function readTypes(dir) {
     const abs = path.join(tdir, f), rel = toRel(assets, abs);
     try {
       const d = readData(abs);
-      const t = (d.json && d.json.PlanetType) || {};
-      out.push({ rel, file: f, name: t.TypeName || f.replace(/_Type\.hbdata$/i, ""), describe: t.Type_Describe || "", material: t.PlanetMaterial || "",
-        mesh: t.PlanetMesh || "", canBeMoon: !!t.bCanBeMoon, scaleMin: t.ScaleRange ? t.ScaleRange.X : 1, scaleMax: t.ScaleRange ? t.ScaleRange.Y : 1,
-        hazard: t.HazardRatingBase ?? 100, generated: /Planet Randomizer/.test(d.head) });
+      const j = d.json || {}, o = j.PlanetType; // o: the old UE format
+      const t = o ? { Name: o.TypeName, Description: o.Type_Describe, Material: o.PlanetMaterial, Mesh: o.PlanetMesh, CanBeMoon: o.bCanBeMoon,
+        ScaleMin: o.ScaleRange ? o.ScaleRange.X : 1, ScaleMax: o.ScaleRange ? o.ScaleRange.Y : 1, BaseHazard: o.HazardRatingBase } : j;
+      out.push({ rel, file: f, name: t.Name || f.replace(/_Type\.hbdata$/i, ""), describe: t.Description || "", material: t.Material || "",
+        mesh: t.Mesh || "", canBeMoon: !!t.CanBeMoon, scaleMin: t.ScaleMin ?? 1, scaleMax: t.ScaleMax ?? 1,
+        hazard: t.BaseHazard ?? 100, generated: /Planet Randomizer/.test(d.head), old: !!o });
     } catch (e) { out.push({ rel, file: f, name: f, error: e.message }); }
   }
   return out;
@@ -142,7 +154,7 @@ function readThemes(dir) {
     const abs = path.join(tdir, f), rel = toRel(assets, abs);
     try {
       const d = readData(abs);
-      const planets = ((d.json && d.json.Allowed_Planets) || []).map((e) => ({ type: e.PlanetType || "", weight: +e.Weight || 0 }));
+      const planets = ((d.json && (d.json.Planets || d.json.Allowed_Planets)) || []).map((e) => ({ type: e.PlanetType || "", weight: +e.Weight || 0 }));
       return { rel, name: f.replace(/\.hbdata$/i, ""), planets };
     } catch (e) { return { rel, name: f, planets: [], error: e.message }; }
   });
@@ -330,10 +342,10 @@ function setTypeMaterial(dir, typeRel, materialRel) {
   const abs = absAsset(dir, typeRel);
   const text = fs.readFileSync(abs, "utf8");
   const d = splitData(text);
-  if (d.type !== "DEData::PlanetTypeAsset") throw new Error(typeRel + " is not a planet type");
+  needType(d, PLANET_TYPE, typeRel, "planet type");
   if (!exists(absAsset(dir, materialRel))) throw new Error("No material " + materialRel);
   const b = backup(dir, abs);
-  writeText(abs, setField(text, "PlanetMaterial", jsonStr(materialRel), d.bodyStart));
+  writeText(abs, setField(text, "Material", jsonStr(materialRel), d.bodyStart));
   return { rel: typeRel, backup: b };
 }
 
@@ -356,23 +368,22 @@ function createType(dir, t) {
   const tplRel = t.template || `${TYPES_DIR}/Terrain_Type.hbdata`;
   const tplText = fs.readFileSync(absAsset(dir, tplRel), "utf8");
   const tpl = splitData(tplText);
-  if (tpl.type !== "DEData::PlanetTypeAsset") throw new Error(tplRel + " is not a planet type");
+  needType(tpl, PLANET_TYPE, tplRel, "planet type");
   if (t.material && !exists(absAsset(dir, t.material))) throw new Error("No material " + t.material);
   let body = tplText.slice(tplText.search(/^type\s*=/m));
   const at = body.search(/\{/);
   const set = (k, lit) => { body = setField(body, k, lit, at); };
-  set("TypeName", jsonStr(name));
-  if (t.describe != null) set("Type_Describe", jsonStr(t.describe));
-  if (t.material) set("PlanetMaterial", jsonStr(t.material));
-  if (t.canBeMoon != null) set("bCanBeMoon", t.canBeMoon ? "true" : "false");
-  if (t.hazard != null && t.hazard !== "") set("HazardRatingBase", jsonInt(t.hazard));
+  set("Name", jsonStr(name));
+  if (t.describe != null) set("Description", jsonStr(t.describe));
+  if (t.material) set("Material", jsonStr(t.material));
+  if (t.canBeMoon != null) set("CanBeMoon", t.canBeMoon ? "true" : "false");
+  if (t.hazard != null && t.hazard !== "") set("BaseHazard", jsonInt(t.hazard));
   if (t.scaleMin != null && t.scaleMax != null && t.scaleMin !== "" && t.scaleMax !== "") {
-    const lo = Math.min(+t.scaleMin, +t.scaleMax), hi = Math.max(+t.scaleMin, +t.scaleMax);
-    const sr = body.indexOf('"ScaleRange"');
-    if (sr >= 0) { body = setField(body, "X", jsonFloat(lo), sr); body = setField(body, "Y", jsonFloat(hi), sr); }
+    set("ScaleMin", jsonFloat(Math.min(+t.scaleMin, +t.scaleMax)));
+    set("ScaleMax", jsonFloat(Math.max(+t.scaleMin, +t.scaleMax)));
   }
   JSON.parse(body.slice(body.indexOf("{"))); // still valid
-  const head = `# Hyperborea data asset (PlanetTypeAsset), made by the Derelict Empires Planet Randomizer from ${path.basename(tplRel)}.\n` +
+  const head = `# Hyperborea data asset (PlanetType), made by the Derelict Empires Planet Randomizer from ${path.basename(tplRel)}.\n` +
     "# Edit it in the editor or by hand.\n";
   if (exists(abs)) backup(dir, abs);
   writeText(abs, head + body);
@@ -387,15 +398,15 @@ function setThemeWeights(dir, typeRel, changes) {
     const abs = absAsset(dir, c.theme);
     const text = fs.readFileSync(abs, "utf8");
     const d = splitData(text);
-    if (d.type !== "DEData::SectorTheme_DataAsset") throw new Error(c.theme + " is not a theme");
+    needType(d, THEME_TYPE, c.theme, "theme");
     const json = d.json;
-    const list = Array.isArray(json.Allowed_Planets) ? json.Allowed_Planets : [];
+    const list = Array.isArray(json.Planets) ? json.Planets : [];
     const others = [], mine = [];
     list.forEach((e, i) => (e && e.PlanetType === typeRel ? mine : others).push(i));
     const want = c.weight == null || +c.weight <= 0 ? null : +c.weight;
     if (!mine.length && want == null) continue;
-    // rewrite only the Allowed_Planets array, re-emitting the entries that aren't ours from their own text
-    const key = text.indexOf('"Allowed_Planets"', d.bodyStart);
+    // rewrite only the Planets array, re-emitting the entries that aren't ours from their own text
+    const key = text.indexOf('"Planets"', d.bodyStart);
     const entriesText = [];
     let arrStart = -1, arrEnd = -1, indent = "    ";
     if (key >= 0) {
@@ -416,7 +427,7 @@ function setThemeWeights(dir, typeRel, changes) {
     if (key >= 0) out = text.slice(0, arrStart) + arr + text.slice(arrEnd + 1);
     else {
       const brace = text.indexOf("{", d.bodyStart);
-      out = text.slice(0, brace + 1) + `\n  "Allowed_Planets": ${arr},` + text.slice(brace + 1);
+      out = text.slice(0, brace + 1) + `\n  "Planets": ${arr},` + text.slice(brace + 1);
     }
     JSON.parse(out.slice(out.indexOf("{", d.bodyStart)));
     backup(dir, abs);

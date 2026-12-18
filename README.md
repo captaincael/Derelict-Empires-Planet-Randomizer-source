@@ -98,10 +98,10 @@ Every export writes these files into the project (`Content/assets/...`):
 - `ue/Material/Planet_Material/Generated/<Name>.hbmat`: the planet master's graph (basecolor, ORM.G roughness, ORM.B metallic, normal, AtmosphereInner/OuterColor rim). It also adds Emissive × `EmissiveGlow` for lava, and the cloud map lerped over the ground through a Panner (`CloudOpacity`).
 
 Optionally, the planet type step can do one of these:
-- **Give an existing type this material:** only the type's `PlanetMaterial` line changes.
+- **Give an existing type this material:** only the type's `Material` line changes (`DE::PlanetType`; files still in the old UE format are listed but not written).
 - **Create a new planet type:** writes `<Name>_Type.hbdata`, copied from a type you pick, which supplies traits, resources, provinces and mesh. You set the name, description, scale range, hazard and whether it can be a moon.
 
-You can also set the type's **weight in each theme** (`Allowed_Planets`).
+You can also set the type's **weight in each theme** (the theme's `Planets`).
 
 The left side of the Hyperborea tab lists:
 - **Generated planets** in the project. Click one to open it in the layer editor.

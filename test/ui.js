@@ -194,10 +194,10 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
     check(["UITest_Volcano_Emissive.tga", "UITest_Volcano.dplanet"].every((f) => fs.existsSync(path.join(gen, f))), "the Hyperborea export has the emissive map and the document");
     const mat = fs.readFileSync(path.join(A, "ue/Material/Planet_Material/Generated/UITest_Volcano.hbmat"), "utf8");
     check(/EmissiveGlow/.test(mat), "the material glows");
-    const t = hb.splitData(fs.readFileSync(path.join(A, hb.TYPES_DIR, "Cinder_World_Type.hbdata"), "utf8")).json.PlanetType;
-    check(t.PlanetMaterial === "ue/Material/Planet_Material/Generated/UITest_Volcano.hbmat", "the new type uses it");
+    const t = hb.splitData(fs.readFileSync(path.join(A, hb.TYPES_DIR, "Cinder_World_Type.hbdata"), "utf8")).json;
+    check(t.Material === "ue/Material/Planet_Material/Generated/UITest_Volcano.hbmat", "the new type uses it");
     const th = hb.splitData(fs.readFileSync(path.join(A, hb.THEMES_DIR, "ThemeTest.hbdata"), "utf8")).json;
-    check(th.Allowed_Planets.some((e) => e.PlanetType.endsWith("Cinder_World_Type.hbdata")), "and spawns in the theme");
+    check(th.Planets.some((e) => e.PlanetType.endsWith("Cinder_World_Type.hbdata")), "and spawns in the theme");
     await page.waitForFunction(() => document.querySelector("#hbGen img"), null, { timeout: 15000 });
     await shot("09-hyperborea-after");
     await page.click('#hbTypes .trow:has-text("Cinder World")');

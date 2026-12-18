@@ -96,20 +96,20 @@ function parseMat(text) {
     // the new type
     const typeAbs = path.join(A, r1.type.rel);
     const td = hb.splitData(fs.readFileSync(typeAbs, "utf8"));
-    assert.strictEqual(td.type, "DEData::PlanetTypeAsset");
-    const pt = td.json.PlanetType;
-    assert.strictEqual(pt.TypeName, "Molten World"); assert.strictEqual(pt.Type_Describe, "Seas of fire.");
-    assert.strictEqual(pt.PlanetMaterial, r1.material); assert.strictEqual(pt.bCanBeMoon, false);
-    assert.strictEqual(pt.HazardRatingBase, 140); assert.deepStrictEqual(pt.ScaleRange, { X: 0.8, Y: 1.5 });
-    const volc = hb.splitData(fs.readFileSync(path.join(A, hb.TYPES_DIR, "Volcanic_Type.hbdata"), "utf8")).json.PlanetType;
-    assert.strictEqual(pt.EnvironmentalTraitSet, volc.EnvironmentalTraitSet); assert.strictEqual(pt.PlanetMesh, volc.PlanetMesh);
-    assert.ok(/"X": 0\.8/.test(fs.readFileSync(typeAbs, "utf8")) && /"Y": 1\.5/.test(fs.readFileSync(typeAbs, "utf8")));
+    assert.strictEqual(td.type, "DE::PlanetType");
+    const pt = td.json;
+    assert.strictEqual(pt.Name, "Molten World"); assert.strictEqual(pt.Description, "Seas of fire.");
+    assert.strictEqual(pt.Material, r1.material); assert.strictEqual(pt.CanBeMoon, false);
+    assert.strictEqual(pt.BaseHazard, 140); assert.strictEqual(pt.ScaleMin, 0.8); assert.strictEqual(pt.ScaleMax, 1.5);
+    const volc = hb.splitData(fs.readFileSync(path.join(A, hb.TYPES_DIR, "Volcanic_Type.hbdata"), "utf8")).json;
+    // the rest comes from the template
+    for (const k of ["TraitSet", "ResourceProfile", "ProvinceProfile", "Mesh"]) assert.strictEqual(pt[k], volc[k], k);
     assert.strictEqual(path.basename(typeAbs), "Molten_World_Type.hbdata");
     // the theme
     const thAfter = hb.splitData(fs.readFileSync(path.join(A, theme.rel), "utf8")).json;
-    const mine = thAfter.Allowed_Planets.filter((e) => e.PlanetType === r1.type.rel);
+    const mine = thAfter.Planets.filter((e) => e.PlanetType === r1.type.rel);
     assert.strictEqual(mine.length, 1); assert.strictEqual(mine[0].Weight, 0.75);
-    assert.strictEqual(thAfter.Allowed_Planets.length, theme.planets.length + 1, "other entries kept");
+    assert.strictEqual(thAfter.Planets.length, theme.planets.length + 1, "other entries kept");
     assert.deepStrictEqual(Object.keys(thAfter), Object.keys(hb.splitData(fs.readFileSync(path.join(realA, theme.rel), "utf8")).json), "theme keys kept");
     ok("export + new planet type (copied from Volcanic) + theme weight");
 
@@ -134,14 +134,14 @@ function parseMat(text) {
     const r3 = await api.call("/api/hb/export", { params: preset("Desert", 8), name: "Dune", width: 1024,
       type: { mode: "assign", type: `${hb.TYPES_DIR}/Desert_Type.hbdata`, themes: [{ theme: theme.rel, weight: 2.5 }] } });
     const desertTxt = fs.readFileSync(path.join(A, hb.TYPES_DIR, "Desert_Type.hbdata"), "utf8");
-    assert.strictEqual(hb.splitData(desertTxt).json.PlanetType.PlanetMaterial, r3.material);
+    assert.strictEqual(hb.splitData(desertTxt).json.Material, r3.material);
     const desertReal = fs.readFileSync(path.join(realA, hb.TYPES_DIR, "Desert_Type.hbdata"), "utf8");
-    assert.strictEqual(desertTxt.replace(/"PlanetMaterial": "[^"]*"/, ""), desertReal.replace(/"PlanetMaterial": "[^"]*"/, ""), "only PlanetMaterial changed");
+    assert.strictEqual(desertTxt.replace(/"Material": "[^"]*"/, ""), desertReal.replace(/"Material": "[^"]*"/, ""), "only Material changed");
     let th = hb.splitData(fs.readFileSync(path.join(A, theme.rel), "utf8")).json;
-    assert.deepStrictEqual(th.Allowed_Planets.filter((e) => e.PlanetType.endsWith("Desert_Type.hbdata")).map((e) => e.Weight), [2.5]);
+    assert.deepStrictEqual(th.Planets.filter((e) => e.PlanetType.endsWith("Desert_Type.hbdata")).map((e) => e.Weight), [2.5]);
     await api.call("/api/hb/setThemes", { type: `${hb.TYPES_DIR}/Desert_Type.hbdata`, themes: [{ theme: theme.rel, weight: null }] });
     th = hb.splitData(fs.readFileSync(path.join(A, theme.rel), "utf8")).json;
-    assert.ok(!th.Allowed_Planets.some((e) => e.PlanetType.endsWith("Desert_Type.hbdata")));
+    assert.ok(!th.Planets.some((e) => e.PlanetType.endsWith("Desert_Type.hbdata")));
     const backups = path.join(proj, "Saved", "PlanetRandomizer", "backups");
     const bk = fs.readdirSync(backups);
     assert.ok(bk.length >= 1);
