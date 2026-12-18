@@ -36,7 +36,7 @@ const TYPES = {
   noise: {label: 'Noise', icon: '≋', make: () => ({channels: CH('c'), params: {kind: 'fbm', seed: rseed(), scale: 3, octaves: 7, lacunarity: 2, gain: 0.5, warp: 0, stretch: 1,
     contrast: 1, bias: 0, invert: false, alphaFromValue: false, gradient: GRAY(), heightLow: 0, heightHigh: 1, roughLow: 0.8, roughHigh: 0.8, metal: 0,
     emissive: '#000000', emissiveStrength: 1, emissiveByValue: false, bands: 10, turbulence: 1, density: 0.5, depth: 0.5, rim: 0.3}})},
-  image: {label: 'Image', icon: '▣', make: () => ({channels: CH('c'), params: {file: '', mapping: 'equirect', tile: 1, tileY: 1, offsetX: 0, offsetY: 0, sharpness: 4,
+  image: {label: 'Image', icon: '▣', make: () => ({channels: CH('c'), params: {file: '', mapping: 'equirect', tile: 1, tileY: 1, offsetX: 0, offsetY: 0, seam: 0, sharpness: 4,
     heightFromImage: false, heightLow: 0, heightHigh: 1, height: 0.5, rough: 0.8, metal: 0, emissiveFromImage: false, emissive: '#ffffff', emissiveStrength: 1,
     cloudsFromImage: false, clouds: 1}})},
   paint: {label: 'Paint', icon: '✎', make: () => ({channels: CH('chrek'), params: {}})},
@@ -254,6 +254,7 @@ async function setDoc(d, extra = {}) {
   for (const id of [...comp.res.keys()]) comp.dropLayer(id);
   images.clear(); clearHist();
   doc = d;
+  normalize();
   comp.setPaintSize(doc.paintSize || 2048);
   for (const [id, r] of Object.entries(extra.rasters || {})) { const l = doc.layers.find(x => x.id === id); if (l) for (const [k, v] of Object.entries(r)) comp.setLayerData(l, k, v); }
   for (const [id, url] of Object.entries(extra.images || {})) { const l = doc.layers.find(x => x.id === id); if (l) await setLayerImage(l, url); }
@@ -348,43 +349,102 @@ async function randomTemplate(skip) {
   await newFromTemplate(pool[Math.floor(Math.random() * pool.length)]);
 }
 function selected() { return doc && doc.layers.find(l => l.id === selId) || null; }
+// ---------- the hierarchy ----------
+// A layer's children (layer.parent = its id) change only it: the composer draws the parent alone, runs the children
+// on it, then mixes the result in by the parent's opacity and masks. In doc.layers (bottom to top) a parent sits
+// right above its children, as K.flattenTree orders them; the list shows them indented under it.
+const byId = id => doc.layers.find(l => l.id === id) || null;
+function normalize() {
+  for (const l of doc.layers) if (l.parent != null && !byId(l.parent)) delete l.parent;
+  doc.layers = K.flattenTree(K.layerTree(doc.layers));
+  for (const l of doc.layers) if (l.parent != null && !byId(l.parent)) delete l.parent;   // dropped from a loop
+}
+// the layer and everything under it, as they sit in doc.layers (contiguous once normalized)
+function subtree(l) { const out = new Set([l]); let grew = true;
+  while (grew) { grew = false; for (const x of doc.layers) if (!out.has(x) && x.parent != null && [...out].some(o => o.id === x.parent)) { out.add(x); grew = true; } }
+  return doc.layers.filter(x => out.has(x)); }
+const depthOf = l => { let d = 0; for (let p = l.parent != null ? byId(l.parent) : null; p && d < 32; p = p.parent != null ? byId(p.parent) : null) d++; return d; };
+const siblingsOf = l => doc.layers.filter(x => (x.parent ?? null) === (l.parent ?? null));
+// after a change to the order: recompose from the first layer that moved
+function reordered(before) {
+  normalize();
+  let i = 0; while (i < before.length && i < doc.layers.length && before[i] === doc.layers[i]) i++;
+  renderAll(); requestCompose(i);
+}
+// move l (with its children) to sit right above `above` (null: the bottom of its siblings), as a child of parent
+function place(l, parent, above) {
+  const sub = subtree(l), before = doc.layers.slice();
+  if (parent) l.parent = parent.id; else delete l.parent;
+  doc.layers = doc.layers.filter(x => !sub.includes(x));
+  const at = above ? doc.layers.indexOf(above) + 1 : parent ? doc.layers.indexOf(subtree(parent)[0]) : 0;
+  doc.layers.splice(at, 0, ...sub);
+  reordered(before);
+}
+// the selected layer becomes the top child of the layer below it (Ctrl+Alt+G, as a clipping mask in Photoshop)
+function makeChild() {
+  const s = selected(); if (!s) return;
+  const sib = siblingsOf(s), i = sib.indexOf(s);
+  if (i <= 0) { status('No layer below this one (at its level) to make it a child of'); return; }
+  const target = sib[i - 1];
+  beforeChange('');
+  const kids = doc.layers.filter(x => x.parent === target.id);
+  place(s, target, kids.length ? kids[kids.length - 1] : null);
+  status(`"${s.name}" now changes only "${target.name}"`);
+}
+// the selected layer leaves its parent and sits right above it
+function release() {
+  const s = selected(); if (!s || s.parent == null) return;
+  const p = byId(s.parent); if (!p) return;
+  beforeChange('');
+  place(s, p.parent != null ? byId(p.parent) : null, p);
+}
 function addLayer(type) {
   beforeChange('');
   const l = makeLayer(type);
   if (type === 'noise') l.name = 'Noise';
-  const i = selId ? layerIndex(selId) + 1 : doc.layers.length;
+  const s = selected();
+  if (s && s.parent != null) l.parent = s.parent;   // a sibling right above the selected layer
+  const i = s ? layerIndex(s.id) + 1 : doc.layers.length;
   doc.layers.splice(i, 0, l);
+  normalize();
   selId = l.id; onMask = false;
-  renderAll(); requestCompose(i);
+  renderAll(); requestCompose(layerIndex(l.id));
   if (type === 'image') pickImage(l);
 }
-function dupLayer() {
+function dupLayer() {   // the layer with its children
   const s = selected(); if (!s) return;
   beforeChange('');
-  const l = clone(s); l.id = uid(); l.name = s.name + ' copy';
-  const r = comp.res.get(s.id);
-  if (r) for (const k of ['pa', 'pb', 'pc', 'pd', 'mask']) if (r[k]) comp.r(l)[k] = comp.copyTex(r[k]);
-  const i = layerIndex(s.id) + 1;
-  doc.layers.splice(i, 0, l);
-  if (images.has(s.id)) setLayerImage(l, images.get(s.id)).then(() => requestCompose(i));
-  selId = l.id;
-  renderAll(); requestCompose(i);
+  const sub = subtree(s), ids = new Map(sub.map(x => [x.id, uid()]));
+  const copies = sub.map(x => {
+    const l = clone(x); l.id = ids.get(x.id);
+    if (l.parent != null && ids.has(l.parent)) l.parent = ids.get(l.parent);
+    const r = comp.res.get(x.id);
+    if (r) for (const k of ['pa', 'pb', 'pc', 'pd', 'mask']) if (r[k]) comp.r(l)[k] = comp.copyTex(r[k]);
+    if (images.has(x.id)) setLayerImage(l, images.get(x.id)).then(() => requestCompose(layerIndex(l.id)));
+    return l;
+  });
+  const top = copies[copies.length - 1]; top.name = s.name + ' copy';
+  doc.layers.splice(layerIndex(s.id) + 1, 0, ...copies);
+  normalize();
+  selId = top.id;
+  renderAll(); requestCompose(layerIndex(copies[0].id));
 }
-function delLayer() {
+function delLayer() {   // the layer with its children
   const s = selected(); if (!s) return;
   beforeChange('');
-  const i = layerIndex(s.id);
-  doc.layers.splice(i, 1);   // its pixels stay (undo brings the layer back)
+  const sub = subtree(s), i = doc.layers.indexOf(sub[0]);
+  doc.layers = doc.layers.filter(x => !sub.includes(x));   // their pixels stay (undo brings the layers back)
   selId = doc.layers.length ? doc.layers[Math.min(i, doc.layers.length - 1)].id : null;
   renderAll(); requestCompose(Math.max(0, i - 1));
 }
-function moveLayer(d) {
+function moveLayer(d) {   // past the next layer at the same level (with their children)
   const s = selected(); if (!s) return;
-  const i = layerIndex(s.id), j = i + d;
-  if (j < 0 || j >= doc.layers.length) return;
+  const sib = siblingsOf(s), i = sib.indexOf(s), j = i + d;
+  if (j < 0 || j >= sib.length) return;
   beforeChange('');
-  doc.layers.splice(i, 1); doc.layers.splice(j, 0, s);
-  renderAll(); requestCompose(Math.min(i, j));
+  const parent = s.parent != null ? byId(s.parent) : null;
+  if (d > 0) place(s, parent, sib[j]);
+  else place(s, parent, j > 0 ? sib[j - 1] : null);
 }
 async function pickImage(l) {
   const p = await window.native.pickFile({title: 'Image for the layer', filters: [{name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'tga']}]});
@@ -418,10 +478,11 @@ function buildPanel() {
   <section>
     <h2>Layers</h2>
     <div class="addbar">${Object.entries(TYPES).filter(([, t]) => !t.gen).map(([k, t]) => `<button data-add="${k}" title="Add a ${t.label.toLowerCase()} layer above the selected one">${t.icon} ${t.label}</button>`).join('')}</div>
-    <div class="addbar gens"><span class="hint" style="margin:0;align-self:center">Generators</span>${PG ? '<button id="planetNew" class="primary" title="A whole planet from one menu: body, continents, relief, oceans, climate, life, ice and clouds, shaped by Earth\'s data">🌍 Planet…</button>' : ''}${Object.entries(TYPES).filter(([, t]) => t.gen && !t.gen.hidden).map(([k, t]) => `<button data-add="${k}" title="${esc(t.gen.hint || '')}">${t.icon} ${t.label}</button>`).join('')}</div>
+    <div class="addbar gens"><span class="hint" style="margin:0;align-self:center">Generators</span>${PG ? '<button id="planetNew" class="primary" title="A whole planet from one menu: body, continents, relief, oceans, climate, life, ice and clouds, shaped by Earth\'s data">🌍 Planet…</button>' : ''}${window.CIV ? '<button id="civNew" class="primary" title="Cities, towns, roads, farmland and city lights on the planet, where Earth\'s people build and farm (adds a Civilisation layer and opens its tab)">🏙 Civilisation…</button>' : ''}${Object.entries(TYPES).filter(([, t]) => t.gen && !t.gen.hidden).map(([k, t]) => `<button data-add="${k}" title="${esc(t.gen.hint || '')}">${t.icon} ${t.label}</button>`).join('')}</div>
     <div id="layerList" class="llist"></div>
     <div class="btns full" style="margin-top:6px"><button id="lUp" title="Move up">▲</button><button id="lDown" title="Move down">▼</button>
-      <button id="lDup" title="Duplicate (Ctrl+J)">Duplicate</button><button id="lDel" title="Delete the layer">Delete</button></div>
+      <button id="lDup" title="Duplicate, with its children (Ctrl+J)">Duplicate</button><button id="lDel" title="Delete the layer and its children">Delete</button></div>
+    <div class="hint" style="margin-top:6px">Drag a layer onto the middle of another to make it its child: it then changes only that layer (a blur or adjustment of it alone). Drag onto a row's top or bottom edge to put it above or below.</div>
   </section>
   <section id="toolSec"></section>
   <section id="props"></section>`;
@@ -433,10 +494,12 @@ function buildPanel() {
   $('undoB').onclick = undo; $('redoB').onclick = redoFn;
   document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => addLayer(b.dataset.add));
   if ($('planetNew')) $('planetNew').onclick = () => window.PLANET_MENU && window.PLANET_MENU.open('new');
+  if ($('civNew')) $('civNew').onclick = () => window.CIV.open();
   $('lUp').onclick = () => moveLayer(1); $('lDown').onclick = () => moveLayer(-1);
   $('lDup').onclick = dupLayer; $('lDel').onclick = delLayer;
 }
-function renderAll() { renderDocProps(); renderList(); renderTools(); renderProps(); syncUndo(); }
+function renderAll() { renderDocProps(); renderList(); renderTools(); renderProps(); syncUndo();
+}
 
 // generic controls
 function rangeRow(label, val, a, b, s, set, title) {
@@ -454,10 +517,44 @@ function rangeRow(label, val, a, b, s, set, title) {
   };
   return d;
 }
+// '#3a7bd5', '3a7bd5', '#fff' or 'fff' -> '#3a7bd5' / '#ffffff'; anything else -> null
+function normHex(t) {
+  let s = String(t).trim().replace(/^#/, '').toLowerCase();
+  if (/^[0-9a-f]{3}$/.test(s)) s = s.replace(/./g, '$&$&');
+  return /^[0-9a-f]{6}$/.test(s) ? '#' + s : null;
+}
+// Puts a hex text box beside a colour picker. Typing a full six-digit code applies it at once; a three-digit one on
+// Enter or leaving the box. Code that sets the picker's value also updates the box.
+function hexPicker(c) {
+  const w = document.createElement('span'); w.className = 'hexpick';
+  const t = document.createElement('input'); t.type = 'text'; t.className = 'hex'; t.maxLength = 7; t.spellcheck = false;
+  t.title = 'Hex colour, e.g. #3a7bd5 or #fff';
+  if (c.parentNode) c.parentNode.replaceChild(w, c);
+  w.append(c, t);
+  const V = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  Object.defineProperty(c, 'value', {configurable: true, get: () => V.get.call(c), set: v => { V.set.call(c, v); t.value = V.get.call(c); t.classList.remove('bad'); }});
+  t.value = c.value;
+  c.addEventListener('input', () => { t.value = c.value; t.classList.remove('bad'); });
+  const apply = h => { if (h !== c.value) { V.set.call(c, h); c.dispatchEvent(new Event('input', {bubbles: true})); } };
+  t.oninput = () => {
+    const s = t.value.trim().replace(/^#/, ''), h = normHex(s);
+    t.classList.toggle('bad', s !== '' && !/^[0-9a-f]{0,6}$/i.test(s));
+    if (h && s.length === 6) apply(h);
+  };
+  const commit = () => { const h = normHex(t.value); if (h) apply(h); t.value = c.value; t.classList.remove('bad'); };
+  t.onchange = commit;
+  t.onkeydown = e => {
+    if (e.key === 'Enter') { commit(); t.blur(); }
+    if (e.key === 'Escape') { t.value = c.value; t.classList.remove('bad'); t.blur(); e.stopPropagation(); }
+  };
+  return w;
+}
+window.hexPicker = hexPicker;
 function colorRow(label, val, set) {
   const d = document.createElement('div'); d.className = 'row'; d.style.gridTemplateColumns = '96px 1fr';
   d.innerHTML = `<label>${esc(label)}</label><input type="color">`;
   const i = d.querySelector('input'); i.value = val || '#000000'; i.oninput = () => set(i.value);
+  hexPicker(i);
   return d;
 }
 function checkRow(label, val, set, title) {
@@ -485,6 +582,7 @@ function gradientEditor(stops, set) {   // set(newStops, structural)
       const [c, p, x] = r.children;
       c.value = s.c; p.value = s.p;
       c.oninput = () => { s.c = c.value; set(stops); bar(); };
+      hexPicker(c);
       p.oninput = () => { s.p = +p.value; set(stops); bar(); };
       x.disabled = stops.length <= 2;
       x.onclick = () => { stops.splice(i, 1); set(stops, true); draw(); };
@@ -521,10 +619,12 @@ function renderList() {
   const host = $('layerList'); if (!host || !doc) return;
   host.innerHTML = doc.layers.slice().reverse().map(l => {
     const t = TYPES[l.type], sel = l.id === selId;
-    return `<div class="lrow${sel ? ' on' : ''}${l.visible ? '' : ' hid'}" data-id="${esc(l.id)}" draggable="true">
+    const dp = depthOf(l), kids = doc.layers.filter(x => x.parent === l.id).length;
+    return `<div class="lrow${sel ? ' on' : ''}${l.visible ? '' : ' hid'}${dp ? ' child' : ''}" data-id="${esc(l.id)}" draggable="true" style="padding-left:${6 + dp * 16}px"
+      title="${dp ? 'A child: changes only its parent. ' : ''}${kids ? kids + (kids > 1 ? ' children' : ' child') + ' change only this layer. ' : ''}Drag onto the middle of a layer to make it its child, onto an edge to put it above or below">
       <input type="checkbox" class="eye" title="Show" ${l.visible ? 'checked' : ''}>
       <span class="lic" title="${esc(t.label)}">${t.icon}</span>
-      <span class="lnm" title="Double-click to rename">${esc(l.name)}${genOf(l) && genOf(l).planet ? ' <span class="lpl">🌍</span>' : ''}</span>
+      <span class="lnm" title="Double-click to rename">${dp ? '<span class="lch">↳</span>' : ''}${esc(l.name)}${kids ? ` <span class="lkids">▾${kids}</span>` : ''}${genOf(l) && genOf(l).planet ? ' <span class="lpl">🌍</span>' : ''}</span>
       ${l.mask.paint ? `<span class="lmk${sel && (onMask || (l.type !== 'paint' && !guideOf(l))) ? ' on' : ''}" title="Painted mask${l.type === 'paint' || guideOf(l) ? ': click to paint on it' : ''}">◧</span>` : '<span></span>'}
       <span class="lop">${l.blend !== 'normal' ? esc(l.blend) + ' ' : ''}${Math.round(l.opacity * 100)}%</span></div>`;
   }).join('') || '<div class="hint">No layers: add one above.</div>';
@@ -546,15 +646,26 @@ function renderList() {
     };
     el.ondragstart = e => { e.dataTransfer.setData('text/plain', id); el.classList.add('dragging'); };
     el.ondragend = () => el.classList.remove('dragging');
-    el.ondragover = e => { e.preventDefault(); el.classList.add('dropto'); };
-    el.ondragleave = () => el.classList.remove('dropto');
+    // where on the row: its top part puts the layer above it, its bottom part below it (both at its level), the
+    // middle makes it the row's child
+    const zone = e => { const r = el.getBoundingClientRect(), f = (e.clientY - r.top) / r.height; return f < 0.3 ? 'above' : f > 0.75 ? 'below' : 'in'; };
+    const marks = ['dropto', 'dropin', 'dropbelow'];
+    el.ondragover = e => { e.preventDefault(); const z = zone(e); el.classList.remove(...marks); el.classList.add(z === 'above' ? 'dropto' : z === 'in' ? 'dropin' : 'dropbelow'); };
+    el.ondragleave = () => el.classList.remove(...marks);
     el.ondrop = e => {
-      e.preventDefault(); el.classList.remove('dropto');
+      e.preventDefault(); el.classList.remove(...marks);
       const from = e.dataTransfer.getData('text/plain'); if (!from || from === id) return;
-      const i = layerIndex(from), j = layerIndex(id);
+      const l = byId(from), t = byId(id); if (!l || !t) return;
+      if (subtree(l).includes(t)) { status('A layer can\'t go inside its own children'); return; }
+      const z = zone(e), tp = t.parent != null ? byId(t.parent) : null;
       beforeChange('');
-      const [l] = doc.layers.splice(i, 1); doc.layers.splice(j, 0, l);
-      selId = from; renderAll(); requestCompose(Math.min(i, j));
+      selId = from;
+      if (z === 'in') {
+        const kids = doc.layers.filter(x => x.parent === t.id && x !== l);
+        place(l, t, kids.length ? kids[kids.length - 1] : null);
+        status(`"${l.name}" now changes only "${t.name}"`);
+      } else if (z === 'above') place(l, tp, t);
+      else { const sib = siblingsOf(t).filter(x => x !== l), i = sib.indexOf(t); place(l, tp, i > 0 ? sib[i - 1] : null); }
     };
   });
 }
@@ -591,7 +702,7 @@ function specs(l) {
     C('emissive', 'Emissive', {ch: 'emissive'}), R('emissiveStrength', 'Glow', 0, 8, 0.05, {ch: 'emissive'}), B('emissiveByValue', 'Glow by value', {ch: 'emissive'})];
   if (l.type === 'image') return [{t: 'img'}, S('mapping', 'Mapping', [['equirect', 'Wrapped (equirectangular)'], ['triplanar', 'Tiled from 3 sides']], {re: 1}),
     R('tile', 'Tiling', 0.1, 20, 0.05), R('tileY', 'Tiling N–S', 0.1, 20, 0.05, {show: P => P.mapping !== 'triplanar'}),
-    R('offsetX', 'Offset E–W', 0, 1, 0.001), R('offsetY', 'Offset N–S', -1, 1, 0.001), R('sharpness', 'Blend sharpness', 1, 16, 0.5, {show: P => P.mapping === 'triplanar'}),
+    R('offsetX', 'Offset E–W', 0, 1, 0.001), R('seam', 'Blend E–W seam', 0, 0.4, 0.005, {show: P => P.mapping !== 'triplanar', title: 'For an image whose left and right edges don\'t match: fades this share of its width across the wrap. 0 = off'}), R('offsetY', 'Offset N–S', -1, 1, 0.001), R('sharpness', 'Blend sharpness', 1, 16, 0.5, {show: P => P.mapping === 'triplanar'}),
     B('heightFromImage', 'Height from brightness', {ch: 'height', re: 1}), R('heightLow', 'Height at black', -1, 1.5, 0.005, {ch: 'height', show: P => P.heightFromImage}),
     R('heightHigh', 'Height at white', -1, 1.5, 0.005, {ch: 'height', show: P => P.heightFromImage}), R('height', 'Height', 0, 1.5, 0.005, {ch: 'height', show: P => !P.heightFromImage}),
     R('rough', 'Roughness', 0, 1, 0.01, {ch: 'rough'}), R('metal', 'Metallic', 0, 1, 0.01, {ch: 'rough'}),
@@ -815,7 +926,8 @@ function pointerDown(uv, e) {
   if (tgt.newPaint) {
     beforeChange('');
     const nl = makeLayer('paint', {name: 'Sculpt'});
-    doc.layers.splice(layerIndex(l.id) + 1, 0, nl); selId = nl.id; onMask = false; l = nl;
+    if (l.parent != null) nl.parent = l.parent;
+    doc.layers.splice(layerIndex(l.id) + 1, 0, nl); normalize(); selId = nl.id; onMask = false; l = nl;
     renderAll(); status('Added a paint layer "Sculpt" for the height');
   } else if (tgt.mask && !l.mask.paint) { beforeChange(''); l.mask.paint = true; comp.maskTex(l, true); renderAll(); }
   const t = targetInfo(l);
@@ -874,6 +986,7 @@ function keydown(e) {
   if (mod && k === 's') { saveDialog(); return true; }
   if (mod && k === 'o') { openDialog(); return true; }
   if (mod && k === 'j') { dupLayer(); return true; }
+  if (mod && e.altKey && k === 'g') { const s = selected(); if (s && s.parent != null) release(); else makeChild(); return true; }
   if (mod || e.altKey) return false;
   const t = TOOLS.find(x => x[1].toLowerCase() === k);
   if (t) { setTool(t[0]); return true; }

@@ -142,7 +142,7 @@ function parseMat(text) {
     await api.call("/api/hb/setThemes", { type: `${hb.TYPES_DIR}/Desert_Type.hbdata`, themes: [{ theme: theme.rel, weight: null }] });
     th = hb.splitData(fs.readFileSync(path.join(A, theme.rel), "utf8")).json;
     assert.ok(!th.Planets.some((e) => e.PlanetType.endsWith("Desert_Type.hbdata")));
-    const backups = path.join(proj, "Saved", "PlanetRandomizer", "backups");
+    const backups = path.join(proj, "Saved", "PlanetStudio", "backups");
     const bk = fs.readdirSync(backups);
     assert.ok(bk.length >= 1);
     const bkDesert = path.join(backups, bk[0], hb.TYPES_DIR.split("/").join(path.sep), "Desert_Type.hbdata");

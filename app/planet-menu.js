@@ -116,6 +116,38 @@ const TABS = [
     R('seaIceT', 'Sea ice below (°C)', -40, 10, 0.5, '', {show: P => P.fluid === 'liquid' && P.seaIce !== false}),
     C('iceColor', 'Colour'), R('iceRough', 'Roughness', 0, 1, 0.01), R('iceEdge', 'Ragged edges', 0, 2, 0.01),
   ]],
+  ['Civilisation', [
+    {t: 'btn', l: '🏙 Add a civilisation to this planet', fn: () => window.CIV && window.CIV.open(st.id), show: () => !hasCiv()},
+    N('Cities, towns, roads and farmland where Earth\'s people build and farm: Esri land cover (TerraMesh) by climate, height, mountains and distance from the coast.'),
+    S('civPreset', 'Development', Object.keys(M.CIV_PRESETS).map(n => [n, n]), {apply: (P, v) => Object.assign(P, M.civPreset(v))}),
+    H('How much'),
+    R('civBuilt', 'Built-up land', 0, 1, 0.001, 'The share of land covered by cities and towns. Earth 3.4% (Esri land cover at 10 m). Each place gets Earth\'s spread of built share; past what that gives, all the land fills in: an ecumenopolis'),
+    R('civFarm', 'Farmland', 0, 1, 0.005, 'The share of land in crops. Earth 12%. Crops go where Earth\'s grow (by climate, height and mountains) and near people'),
+    H('Cities'),
+    R('civCities', 'Cities', 0, 800, 1, 'How many cities, biggest first'),
+    R('civZipf', 'Size inequality', 0.3, 2, 0.01, 'City sizes fall as rank to the power of minus this (Zipf). Earth about 1: the second city half the first'),
+    R('civCitySize', 'City size', 0.2, 4, 0.01, 'How far each city spreads'),
+    R('civCluster', 'Best land only', 0, 4, 0.01, 'How strongly cities crowd onto the most suitable land. 0: anywhere on land'),
+    R('civTowns', 'Towns', 0, 3, 0.01, 'Small towns spread thin over good land, between the cities'),
+    H('Where'),
+    R('civClimate', 'Earth\'s climate preference', 0, 1, 0.01, '1: built and farmed where Earth\'s are, by temperature and humidity (TerraMesh with WorldClim). 0: any land alike, as an alien species might'),
+    R('civCoast', 'Coasts', 0, 3, 0.01, 'How strongly people gather on coasts. 1: Earth\'s (1.4 times the built share near the sea, 0.8 times 800 km inland, after the climate)'),
+    H('Roads'),
+    R('civRoads', 'Roads', 0, 3, 0.01, 'Roads between neighbouring cities over land'),
+    R('civRoadReach', 'Road reach (°)', 1, 40, 0.5, 'The longest road', {show: P => P.civRoads > 0}),
+    H('Arcologies'),
+    R('civRings', 'Ring cities', 0, 1, 0.01, 'The share of cities built as concentric rings of light, with smaller circles beside them'),
+    R('civRingSize', 'Ring size', 0.3, 4, 0.01, '', {show: P => P.civRings > 0}),
+    R('civRingGaps', 'Ring gaps', 0, 1, 0.01, 'How broken the rings are into arcs', {show: P => P.civRings > 0}),
+    H('Lights'),
+    R('civGlow', 'Light', 0, 4, 0.01, 'How bright the lights are. The exported material shows emissive by day too, so keep it dim for a clean day side'),
+    C('civLight', 'Light colour'), C('civLight2', 'Second light colour'), R('civWhite', 'Second colour share', 0, 1, 0.01),
+    R('civHalo', 'Glow around cities', 0, 2, 0.01), R('civRoadLight', 'Road lights', 0, 2, 0.01),
+    H('Look'),
+    R('civScale', 'Street scale', 0.25, 4, 0.01, 'The size of the city fabric\'s pattern. Higher: finer'),
+    R('civDark', 'Darken built land', 0, 0.9, 0.01, 'Darker city fabric by day (an ecumenopolis is dark)'),
+    R('civFarmVivid', 'Field colours', 0, 3, 0.01, 'How much the fields\' colours vary'),
+  ]],
   ['Surface', [
     GR('gradient', 'Rock (by elevation)'), GR('basinGradient', 'Dry basins (by depth)'),
     R('soilRock', 'Soil from rock colour', 0, 1, 0.01, '0: bare ground in TerraMesh\'s colours (Earth\'s deserts and tundra); 1: in the rock gradient\'s (Mars, moons)'),
@@ -123,11 +155,14 @@ const TABS = [
     R('soilBright', 'Soil brightness', -0.5, 0.5, 0.01), R('landRough', 'Land roughness', 0, 1, 0.01), R('basinRough', 'Basin roughness', 0, 1, 0.01),
   ]],
 ];
-const VIEW_OPTS = [['result', 'Result'], ['elevation', 'Elevation'], ['continents', 'Continents'], ['plates', 'Plates'], ['temperature', 'Temperature'], ['humidity', 'Humidity'], ['cover', 'Land cover']];
+const VIEW_OPTS = [['result', 'Result'], ['elevation', 'Elevation'], ['continents', 'Continents'], ['plates', 'Plates'], ['temperature', 'Temperature'], ['humidity', 'Humidity'], ['cover', 'Land cover'], ['civ', 'Civilisation']];
+// settings that show or hide others: the tab is drawn again when they change
+const STRUCT = new Set(['plateaus', 'craters', 'civRoads', 'civRings']);
 
 // ---------- state ----------
-let st = null;   // {mode, id, before (edit: settings), tab}
+let st = null;   // {mode, id, before (edit: settings), tab, added (edit: a layer the opening added, which Cancel takes away)}
 const planet = () => st && API().doc && API().doc.planets && API().doc.planets[st.id];
+const hasCiv = () => !!st && API().doc.layers.some(l => l.type === 'planetCiv' && l.params && l.params.planet === st.id);
 const firstIndex = () => { const d = API().doc; return Math.max(0, d.layers.findIndex(l => l.params && l.params.planet === st.id)); };
 function changed(key, structural) {
   API().requestCompose(firstIndex());
@@ -142,7 +177,7 @@ function set(key, v, structural) {
 }
 
 // ---------- opening and closing ----------
-function open(mode, id) {
+function open(mode, id, opt = {}) {
   const A = API();
   if (!A) return;
   close(false);
@@ -154,7 +189,7 @@ function open(mode, id) {
     id = Object.keys(d.planets)[0];
     A.setName();
   } else if (!A.doc.planets || !A.doc.planets[id]) return;
-  st = {mode, id, before: clone(A.doc.planets[id]), docBefore, tab: 'Body'};
+  st = {mode, id, before: clone(A.doc.planets[id]), docBefore, tab: opt.tab || 'Body', added: opt.added || null};
   build();
   scheduleStats();
 }
@@ -163,7 +198,11 @@ function close(apply) {
   const A = API();
   if (apply === 'cancel') {
     if (st.mode === 'new') A.setDocKeep(st.docBefore);
-    else { A.beforeChange(''); A.doc.planets[st.id] = st.before; A.requestCompose(firstIndex()); A.renderAll(); }
+    else {
+      A.beforeChange(''); A.doc.planets[st.id] = st.before;
+      if (st.added) A.doc.layers = A.doc.layers.filter(l => l.id !== st.added);
+      A.requestCompose(0); A.renderAll();
+    }
   } else if (st.mode === 'new' || apply) A.renderAll();
   const P = planet(); if (P && P.view !== 'result' && apply !== 'cancel') { P.view = 'result'; A.requestCompose(firstIndex()); }
   st = null;
@@ -224,7 +263,9 @@ function renderBody() {
     if (s.show && !s.show(P)) continue;
     if (s.t === 'h') host.appendChild(rows.h3(s.l));
     else if (s.t === 'n') host.appendChild(rows.hint(s.l));
-    else if (s.t === 'r') host.appendChild(rows.rangeRow(s.l, P[s.k] ?? 0, s.a, s.b, s.s, v => set(s.k, v, s.k === 'plateaus' || s.k === 'craters'), s.title));
+    else if (s.t === 'btn') { const b = document.createElement('button'); b.className = 'primary'; b.style.margin = '6px 0'; b.textContent = s.l; b.onclick = () => s.fn(); host.appendChild(b); }
+    else if (s.t === 's' && s.apply) host.appendChild(rows.selectRow(s.l, P[s.k], s.opts, v => { API().beforeChange(''); s.apply(planet(), v); changed(s.k, true); }));
+    else if (s.t === 'r') host.appendChild(rows.rangeRow(s.l, P[s.k] ?? 0, s.a, s.b, s.s, v => set(s.k, v, STRUCT.has(s.k)), s.title));
     else if (s.t === 'b') { const r = rows.checkRow(s.l, P[s.k] !== false, v => set(s.k, v, true), s.title); host.appendChild(r); }
     else if (s.t === 's') host.appendChild(rows.selectRow(s.l, P[s.k], s.opts, v => set(s.k, v, true)));
     else if (s.t === 'c') host.appendChild(rows.colorRow(s.l, P[s.k], v => set(s.k, v)));
@@ -242,7 +283,9 @@ function showStats() {
   const s = window.PLANET_GPU.stats(comp, doc, st.id);
   if (!s) return;
   const pc = v => Math.round(v * 100) + '%', dc = v => (v >= 0 ? '' : '−') + Math.abs(v).toFixed(1) + ' °C';
-  $('pmStats').innerHTML = `<b>${pc(s.land)}</b> land · <b>${pc(s.ice)}</b> ice · mean <b>${dc(s.meanT)}</b> (land ${dc(s.landT)}) · land humidity <b>${pc(s.landRH)}</b> · mountains <b>${pc(s.mountains || 0)}</b> of land · ${s.cells} cell${s.cells > 1 ? 's' : ''} per hemisphere`;
+  const cv = hasCiv() && window.CIV ? window.CIV.stats(comp, st.id) : null, p1 = v => (v * 100).toFixed(v < 0.1 ? 1 : 0) + '%';
+  $('pmStats').innerHTML = `<b>${pc(s.land)}</b> land · <b>${pc(s.ice)}</b> ice · mean <b>${dc(s.meanT)}</b> (land ${dc(s.landT)}) · land humidity <b>${pc(s.landRH)}</b> · mountains <b>${pc(s.mountains || 0)}</b> of land · ${s.cells} cell${s.cells > 1 ? 's' : ''} per hemisphere` +
+    (cv ? ` · built <b>${p1(cv.built)}</b> and farmed <b>${p1(cv.farm)}</b> of land · <b>${cv.cities}</b> cities, ${cv.roads} roads${cv.rings ? `, ${cv.rings} rings` : ''}` : '');
   $('pmStats').title = `Global mean from the radiative balance and greenhouse: ${dc(s.tg)}. Areas are of the sphere.`;
 }
 // the composite's thumbnail, whenever it settles
@@ -253,5 +296,6 @@ window.planetAnalysed = info => {
 };
 document.addEventListener('keydown', e => { if (st && e.key === 'Escape' && !e.target.matches('input,select,textarea')) { close(true); e.preventDefault(); } }, true);
 
-window.PLANET_MENU = {open, close, get state() { return st; }, TABS};
+function showTab(t) { if (!st) return; st.tab = t; renderBody(); }
+window.PLANET_MENU = {open, close, showTab, get state() { return st; }, TABS};
 })();

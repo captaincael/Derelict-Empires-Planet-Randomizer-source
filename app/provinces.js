@@ -1,4 +1,4 @@
-// Province editor module for the Planet Texture Randomizer (Derelict Empires).
+// Province editor module for the Derelict Empires Planet Studio.
 // Data model mirrors FDE_PlanetProvinceField: a county-of-pixel map (row-major, W*H, -1 = unassigned),
 // counties grouped into provinces. Everything lives in the planet texture's equirectangular UV space.
 (function () {
@@ -585,7 +585,7 @@ function buildExport(dry) {
     data: {
       provinceField: { fieldWidth: W, fieldHeight: H, provinces: provs, counties: cnts, bakedVisualTexture: 'None' },
       regionOfPixel: region, countyOfPixel: cop, provinceStates: states,
-      _provinceEditor: { tool: 'Planet Texture Randomizer', version: 1, names: liveP.map(p => p.name || ''), note: 'Editor metadata; ignored by the colony importer.' },
+      _provinceEditor: { tool: 'Planet Studio', version: 1, names: liveP.map(p => p.name || ''), note: 'Editor metadata; ignored by the colony importer.' },
     },
   };
 }

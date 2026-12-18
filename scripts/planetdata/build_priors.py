@@ -9,8 +9,13 @@
             (trees, wetland, grassland, bare, snow), NDVI, and the mean colour of the land (Sentinel-2, linear
             reflectance -> sRGB); and each cover's colour by temperature. Empty cells are filled from their
             neighbours so every climate a planet can have has an answer.
+  civ:      where people build and farm (Esri's built and crops classes): the shares by climate (the same table),
+            how they change with height, mountain ground (GMBA) and distance from the coast (after the climate's
+            expectation), the spread of built share over the land (quantiles of the 2.6 km patches), and the
+            colours of built-up land and crops by climate (the Civilisation generator)
 """
 import os, json, numpy as np
+from PIL import Image
 from common import OUT, APP_DATA, log, r
 
 T0, T1, NT = -24.0, 32.0, 16     # mean annual temperature, C
@@ -126,6 +131,37 @@ def main():
         mm = use & (sl >= sb[j]) & (sl < sb[j + 1])
         bare_by_slope.append(float(cov[mm, 3].mean()) if mm.sum() > 30 else None)
 
+    # ---- civilisation: built-up land and crops (Esri classes 5 and 4), as shares of the patch's land ----
+    built = frac[:, 5] / np.maximum(land, 1e-6); crop = frac[:, 4] / np.maximum(land, 1e-6)
+    BT = np.zeros((NT, NH)); CT = np.zeros((NT, NH))
+    for i in np.where(use)[0]: BT[ti[i], hi[i]] += built[i]; CT[ti[i], hi[i]] += crop[i]
+    BT = BT / np.maximum(N, 1); CT = CT / np.maximum(N, 1)
+    BT = fill(BT[..., None], valid)[..., 0]; CT = fill(CT[..., None], valid)[..., 0]
+    expB, expC = BT[ti, hi], CT[ti, hi]   # what each patch's climate leads one to expect
+    def resid(x, bins, y, ex):   # observed / expected by bins of x: the effect beyond the climate's
+        out = []
+        for j in range(len(bins) - 1):
+            mm = use & np.isfinite(x) & (x >= bins[j]) & (x < bins[j + 1])
+            out.append(float(y[mm].sum() / max(ex[mm].sum(), 1e-9)) if mm.sum() > 100 else None)
+        return out
+    eb = [-500, 100, 300, 600, 1000, 1500, 2500, 9000]
+    db = [0, 25, 50, 100, 200, 400, 800, 1600, 9000]
+    dist = np.where(ok, C['dist'][row, col], np.nan)
+    gm = np.asarray(Image.open(os.path.join(OUT, 'gmba_mask.png')).convert('RGB'))   # GMBA ranges in orange, 3 px a degree
+    mr = np.clip(((90 - np.nan_to_num(lat)) * 3).astype(int), 0, gm.shape[0] - 1); mc = np.clip(((np.nan_to_num(lon) + 180) * 3).astype(int), 0, gm.shape[1] - 1)
+    mtn = (gm[mr, mc, 0] > 200) & (gm[mr, mc, 2] < 100)
+    civ_mtn = [float(built[use & mtn].sum() / max(expB[use & mtn].sum(), 1e-9)), float(crop[use & mtn].sum() / max(expC[use & mtn].sum(), 1e-9))]
+    bq = np.quantile(built[use], np.linspace(0, 1, 101))
+    # colours: each cell leans on the class's mean colour where it has few pixels
+    def class_rgb(c):
+        tot = np.zeros(3); n = 0.0; A = np.zeros((NT, NH, 3)); W = np.zeros((NT, NH))
+        for i in np.where(good)[0]:
+            if rgbN[i, c] > 0 and np.all(np.isfinite(rgbC[i, c])):
+                A[ti[i], hi[i]] += rgbC[i, c] * rgbN[i, c]; W[ti[i], hi[i]] += rgbN[i, c]; tot += rgbC[i, c] * rgbN[i, c]; n += rgbN[i, c]
+        return (A + (tot / max(n, 1)) * K0) / (W + K0)[..., None], tot / max(n, 1)
+    BRGB, bmean = class_rgb(5); CRGB, cmean = class_rgb(4)
+    log('civ: built share of land', float(built[use].mean()), 'crops', float(crop[use].mean()), 'mountain factors', civ_mtn)
+
     lc = np.array(cs['latBins'][:-1]) + 1
     P = {
         'version': 1,
@@ -153,6 +189,16 @@ def main():
             'valid': valid.astype(int).reshape(-1).tolist(),
             'bareBySlope': {'bins': sb, 'bare': r(bare_by_slope, 3)},
         },
+        'civ': {
+            'builtShare': r(float(built[use].mean()), 4), 'cropShare': r(float(crop[use].mean()), 4),
+            'built': r(BT.reshape(-1), 4), 'crop': r(CT.reshape(-1), 4),   # [t][h], on the cover table's axes
+            'elevBins': eb, 'builtByElev': r(resid(np.where(ok, S['dem'], np.nan), eb, built, expB), 3), 'cropByElev': r(resid(np.where(ok, S['dem'], np.nan), eb, crop, expC), 3),
+            'distBins': db, 'builtByDist': r(resid(dist, db, built, expB), 3), 'cropByDist': r(resid(dist, db, crop, expC), 3),
+            'builtMountain': r(civ_mtn[0], 3), 'cropMountain': r(civ_mtn[1], 3),
+            'builtQ': r(bq, 4),   # 101 quantiles of the built share of land patches (2.6 km)
+            'builtRgb': r(srgb(BRGB).reshape(-1), 3), 'cropRgb': r(srgb(CRGB).reshape(-1), 3),   # [t][h][rgb], sRGB
+            'builtMean': r(srgb(bmean), 3), 'cropMean': r(srgb(cmean), 3),
+        },
     }
     os.makedirs(APP_DATA, exist_ok=True)
     with open(os.path.join(APP_DATA, 'earth-priors.js'), 'w', encoding='utf-8') as f:
@@ -160,7 +206,6 @@ def main():
         f.write('window.EARTH_PRIORS = ' + json.dumps(P, separators=(',', ':')) + ';\n')
     log('wrote earth-priors.js', os.path.getsize(os.path.join(APP_DATA, 'earth-priors.js')), 'bytes')
     # a picture of the table, for checking
-    from PIL import Image
     img = (np.clip(srgb(RGB), 0, 1) * 255).astype(np.uint8)[::-1]   # hot at the top
     Image.fromarray(np.kron(img, np.ones((16, 16, 1), np.uint8)), 'RGB').save(os.path.join(OUT, 'cover_rgb.png'))
 

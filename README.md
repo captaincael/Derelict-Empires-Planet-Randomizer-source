@@ -1,10 +1,10 @@
-# Derelict Empires Planet Randomizer 6.0 (Electron)
+# Derelict Empires Planet Studio 6.0 (Electron)
 
-This is the Go Planet Texture Randomizer (v5, source in `Cellestial Bodies/planet/PlanetTextureRandomizer_src`) as a desktop app.
+Until 6.0 it was the Derelict Empires Planet Randomizer. It began as the Go Planet Texture Randomizer (v5, source in `Cellestial Bodies/planet/PlanetTextureRandomizer_src`), remade as a desktop app.
 It no longer needs a console window or a browser.
 It adds **Export to Hyperborea**.
 
-Run `Tools/Derelict-Empires-Planet-Randomizer-6.0-win64/Derelict Empires Planet Randomizer.exe`, or start it from the Hyperborea editor: `HyBrazil/planet-randomizer.hybrazil.json` passes `--project`.
+Run `Tools/Derelict-Empires-Planet-Studio-6.0-win64/Derelict Empires Planet Studio.exe`, or start it from the Hyperborea editor: `HyBrazil/planet-randomizer.hybrazil.json` passes `--project`.
 A `.dplanet` or an old `_params.json` on the command line is opened.
 
 ## Layers (the Textures tab)
@@ -14,10 +14,11 @@ A planet is a stack of layers, as in Photoshop. The stack is composited on the G
 - **Layer types:**
   - **Fill:** one value.
   - **Noise:** fBm, ridged, billow, cells, cell edges, craters or gas bands. It is computed on the sphere, so there's no seam and no pinching at the poles. It has warp, stretch, contrast and bias, colour by value (a gradient), and height and roughness by value.
-  - **Image:** wrapped (equirectangular) or tiled from three sides. Height, emissive or clouds can come from its brightness.
+  - **Image:** wrapped (equirectangular) or tiled from three sides. Height, emissive or clouds can come from its brightness. **Blend E–W seam** fades the image's right edge into its left, for an image whose edges don't match.
   - **Paint:** brushes.
   - **Adjustment:** hue/saturation, brightness/contrast, levels, gradient map (by brightness or height), threshold, invert, posterize/terraces. It works on colour or on height.
   - **Blur:** blurs what's below it, across the seam.
+- **Children:** a layer can be the child of another (drag it onto the middle of the other layer's row; dragging onto a row's top or bottom edge puts it above or below that row, at its level, which also takes it out of a parent; Ctrl+Alt+G makes the selected layer a child of the one below it, or takes it out). Children change only their parent: a child blur blurs just the parent, a child adjustment recolours just the parent, and a child noise or paint layer is clipped to the parent. The parent is drawn alone at full strength, its children run on that bottom to top, and the result is mixed in by the parent's opacity, masks and blend modes. A blur weighs by the parent's coverage, so transparent parts don't bleed in. Children can have children. Moving, duplicating or deleting a parent takes its children along.
   - **Generators** (their own row): layer types that build a whole part of the planet from a few settings. See below.
 - **Every layer** has these settings:
   - Visibility and opacity.
@@ -56,6 +57,16 @@ How it's built, on the GPU, from Earth's data (`scripts/planetdata/`, distilled 
 The data scripts run once, offline (Python 3 with numpy, scipy, h5py, numcodecs, Pillow; data in `PLANET_DATA`, default `C:\Users\caele\DerelictEmpires-PlanetaryData`): `worldclim.py`, `gebco.py`, `terramesh.py [workers]` (the slow one), then `build_priors.py`. Their outputs are checked in.
 
 Documents with a Topobathy layer open as a planet (Terrain + Ocean, the guide kept; hypsometry, detail and chains off and the old fixed range gate, so it looks as it did).
+
+### Civilisation: cities, roads, farmland and lights
+**🏙 Civilisation…** in the Generators row adds a Civilisation layer to the planet (under its clouds) and opens the Planet menu on the **Civilisation** tab; with no planet yet it starts a new one with a civilisation. Cancel takes the added layer away again. The tab's **Development** preset sets everything at once: None, Frontier, Earth today, Dense, Ecumenopolis, Arcology world.
+
+- **Where:** built and farmed land follows Earth's (Esri 10 m land cover from TerraMesh): by temperature and humidity, by height, less in mountains (GMBA), and more near coasts. **Earth's climate preference** at 0 treats all land alike, for alien builders.
+- **How much:** **Built-up land** and **Farmland** are shares of the land, and the generator hits them exactly (Earth today: 3.4% and 12.2%). Past what Earth's spread gives, built land fills everything in, which makes an ecumenopolis.
+- **Cities:** a Zipf-sized set (**Cities**, **Size inequality**, **City size**, **Best land only**), plus thin **Towns** in between. **Roads** join neighbouring cities over land, up to **Road reach**.
+- **Arcologies:** **Ring cities** turns a share of the cities into concentric rings of light, with **Ring size** and **Ring gaps** (arcs).
+- **Lights:** these are emissive and always on (dim by default, because the exported material glows by day too). Two colours, a glow around cities, and road lights; the brightest parts are the city centres. **Street scale**, **Darken built land** and **Field colours** set the daytime look.
+- The menu's map has a **Civilisation** view, and its numbers show the built and farmed shares, cities, roads and rings.
 
 ### Topobathy (the Planet's terrain)
 The elevation model, no longer its own button. It builds the surface's elevation above and below a datum (the continents' edge), on the sphere:
@@ -108,7 +119,7 @@ The left side of the Hyperborea tab lists:
 - **Planet types**. Click one to change its material or its theme weights.
 
 Safety:
-- Before it changes an existing data file, the app copies it to `Saved/PlanetRandomizer/backups/<time>/`. That folder is outside `Content`, so the editor never picks the copies up as assets.
+- Before it changes an existing data file, the app copies it to `Saved/PlanetStudio/backups/<time>/` (`Saved/PlanetRandomizer/` before the rename). That folder is outside `Content`, so the editor never picks the copies up as assets.
 - Edits change only the text they need to. Number formatting and every other entry are kept.
 - An existing planet name or type file is replaced only after you confirm.
 - The editor writes the `.hbid` files for new assets the next time it scans.
@@ -125,11 +136,12 @@ npm install
 npm start                # run from source
 npm test                 # old engine, Hyperborea export (scratch copy of the project), material compiler, .dplanet format
 node test/parity.js      # pixel parity with Cellestial Bodies/planet/PlanetTextureRandomizer_v5.exe (no browser opens)
+node test/civ.js [dir]        # the Civilisation generator: the button, Earth's built and farmed shares, by climate, the presets, Cancel, save
 node test/planet.js [dir]     # the Planet menu: one press, the climate (Earth-like numbers), tilt, presets, Randomize, Cancel, save/open, strip exports, Topobathy migration
 node test/topobathy.js [dir]  # the planet's elevation: land share, dry worlds, fluids, the land guide, undo, save/open
 node test/priors.js      # (in npm test) the Earth priors and the climate curves
 node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer): layers, painting, masks, undo, save/open, exports; scratch project + profile
-npm run build-win        # then copy dist/...-win32-x64 over Tools/Derelict-Empires-Planet-Randomizer-6.0-win64
+npm run build-win        # then copy dist/...-win32-x64 over Tools/Derelict-Empires-Planet-Studio-6.0-win64
 node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
 ```
 

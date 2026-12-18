@@ -6,7 +6,10 @@
 //   A: colour (sRGB-encoded, as an image editor blends) + height
 //   B: roughness, metallic, clouds, region (provinces: 0 land, 1 mountain, 2 water, 3 deep water, 4 ice, 5 lava)
 //   C: emissive (sRGB-encoded) + unused
-// Each layer is one pass (blur filters three) that reads what's below and writes the result. The finish pass turns
+// Each layer is one pass (blur filters three) that reads what's below and writes the result. A layer with children
+// (layer.parent = its id) is first drawn alone, at full strength and without its masks, into a set of its own with its
+// coverage in C.a; the children run on that, bottom to top; then one more pass mixes the result over what's below by
+// the parent's opacity and masks. So a child blur or adjustment changes only its parent. The finish pass turns
 // it into the exported maps (RGBA8): basecolor, normal (from the height), ORM, emissive and clouds.
 // Rows: texture row 0 is the north edge (v = 0), as in the map files.
 (function () {
@@ -134,6 +137,8 @@ uniform sampler2D uMaskTex; uniform float uHasMask, uMaskInv;
 uniform vec4 uMH, uMS, uML;  // auto masks (on, min, max, soft): height, slope, latitude (degrees, abs)
 uniform vec4 uMN;            // edge noise: amount, scale, latitude signed (1) or both hemispheres (0), -
 uniform float bumpK;         // the document's relief: height per radian of arc that makes a 45 degree slope = 1/bumpK
+uniform float uIso;          // 1: the parent of children, drawn alone (full strength, no masks, coverage into C.a)
+float gAlpha = -1.0;         // a layer's own coverage for C.a (filters: the blurred coverage); -1: keep what's below
 // the gradient (colour by value): up to 8 stops
 uniform int uGN; uniform float uGP[8]; uniform vec3 uGC[8];
 vec3 gradient( float v ) {
@@ -160,11 +165,18 @@ void main() {
   layerMat( uv, P, a, b, c, m, k );
   // the mask: painted x automatic (height, slope, latitude of what's below), edges broken up by noise
   float mk = uOpacity;
-  if( uHasMask > 0.5 ) { float t = texture( uMaskTex, uv ).r; mk *= uMaskInv > 0.5 ? 1.0 - t : t; }
-  float en = uMN.x > 0.0 ? fbm( P * uMN.y + vec3( 3.1, 7.7, 1.3 ), 5, 2.0, 0.5 ) * uMN.x : 0.0;
-  if( uMH.x > 0.5 ) mk *= window( uMH, a.a + en * 0.25 );
-  if( uMS.x > 0.5 ) mk *= window( uMS, slopeAt( uv ) + en * 0.5 );
-  if( uML.x > 0.5 ) { float l = latOf( uv ) * 180.0 / PI; mk *= window( uML, ( uMN.z > 0.5 ? l : abs( l ) ) + en * 30.0 ); }
+  if( uIso < 0.5 ) {
+    if( uHasMask > 0.5 ) { float t = texture( uMaskTex, uv ).r; mk *= uMaskInv > 0.5 ? 1.0 - t : t; }
+    float en = uMN.x > 0.0 ? fbm( P * uMN.y + vec3( 3.1, 7.7, 1.3 ), 5, 2.0, 0.5 ) * uMN.x : 0.0;
+    if( uMH.x > 0.5 ) mk *= window( uMH, a.a + en * 0.25 );
+    if( uMS.x > 0.5 ) mk *= window( uMS, slopeAt( uv ) + en * 0.5 );
+    if( uML.x > 0.5 ) { float l = latOf( uv ) * 180.0 / PI; mk *= window( uML, ( uMN.z > 0.5 ? l : abs( l ) ) + en * 30.0 ); } }
+  // drawn alone: each map at full strength where the layer covers at all (its coverage goes to C.a), so mixing the
+  // result over what's below by coverage x opacity x masks later gives what one pass would
+  float kmax = 0.0;
+  if( uChan.x > 0.5 ) kmax = max( kmax, k.col ); if( uChan.y > 0.5 ) kmax = max( kmax, k.h ); if( uChan.z > 0.5 ) kmax = max( kmax, k.rm );
+  if( uChan.w > 0.5 ) kmax = max( kmax, k.em ); if( uChanCl > 0.5 ) kmax = max( kmax, k.cl );
+  if( uIso > 0.5 ) mk = 1.0 / max( kmax, 1e-4 );
   vec3 col = a.rgb; float h = a.a; vec3 em = c.rgb; float ro = b.r, me = b.g, cl = b.b, rg = b.a;
   if( uChan.x > 0.5 ) { float t = k.col * mk; col = mix( a.rgb, blendC( uBlend, a.rgb, clamp( m.col, 0.0, 1.0 ) ), t ); }
   if( uChan.y > 0.5 ) { float t = k.h * mk;
@@ -175,8 +187,9 @@ void main() {
   if( uChan.w > 0.5 ) { float t = k.em * mk; em = mix( c.rgb, uBlend == 0 ? m.em : blendC( uBlend, c.rgb, clamp( m.em, 0.0, 1.0 ) ), t ); }
   if( uChanCl > 0.5 ) { float t = k.cl * mk; cl = mix( b.b, m.cl, t ); }
   float rgn = uRegion < -1.5 ? gRegion : uRegion;
-  if( rgn >= 0.0 && max( max( k.col, k.h ), max( k.rm, k.em ) ) * mk > 0.5 ) rg = rgn;
-  oA = vec4( clamp( col, 0.0, 1.0 ), h ); oB = vec4( clamp( ro, 0.0, 1.0 ), clamp( me, 0.0, 1.0 ), clamp( cl, 0.0, 1.0 ), rg ); oC = vec4( max( em, 0.0 ), 1.0 );
+  if( rgn >= 0.0 && ( uIso > 0.5 ? kmax : max( max( k.col, k.h ), max( k.rm, k.em ) ) * mk ) > 0.5 ) rg = rgn;
+  float al = uIso > 0.5 ? kmax : gAlpha < 0.0 ? c.a : mix( c.a, gAlpha, clamp( mk, 0.0, 1.0 ) );
+  oA = vec4( clamp( col, 0.0, 1.0 ), h ); oB = vec4( clamp( ro, 0.0, 1.0 ), clamp( me, 0.0, 1.0 ), clamp( cl, 0.0, 1.0 ), rg ); oC = vec4( max( em, 0.0 ), al );
 }`;
 
 const LAYER_CODE = {
@@ -205,9 +218,19 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
   m = Mat( gradient( v ), mix( uHLo, uHHi, v ), mix( uRLo, uRHi, v ), uMetal, uEm * ( uEmV > 0.5 ? v : 1.0 ), v );
   if( uAlphaV > 0.5 ) k = Cov( v, v, v, v, v ); }`,
   image: `
-uniform sampler2D uImg; uniform int uMap; uniform vec2 uTile, uOffs; uniform float uTri, uHFromL, uHLo, uHHi, uRough, uMetal, uCl, uClFromL, uEmFromImg; uniform vec3 uEm;
+uniform sampler2D uImg; uniform int uMap; uniform vec2 uTile, uOffs; uniform float uTri, uHFromL, uHLo, uHHi, uRough, uMetal, uCl, uClFromL, uEmFromImg, uSeam; uniform vec3 uEm;
 vec4 imgAt( vec2 uv, vec3 P ) {
-  if( uMap == 0 ) return texture( uImg, uv * uTile + uOffs );
+  if( uMap == 0 ) {
+    vec2 t = uv * uTile + uOffs;
+    if( uSeam <= 0.0 ) return texture( uImg, t );
+    // an image whose left and right edges differ: use its first 1 - uSeam of width and fade the strip past that
+    // into the start, so the wrap meets itself (gradients from t, which has no jump, so no mip line at the wrap)
+    float x = fract( t.x ) * ( 1.0 - uSeam );
+    vec2 gx = dFdx( t ) * vec2( 1.0 - uSeam, 1.0 ), gy = dFdy( t ) * vec2( 1.0 - uSeam, 1.0 );
+    vec4 s0 = textureGrad( uImg, vec2( x, t.y ), gx, gy );
+    if( x >= uSeam ) return s0;
+    vec4 s1 = textureGrad( uImg, vec2( x + 1.0 - uSeam, t.y ), gx, gy );
+    return mix( s1, s0, smoothstep( 0.0, 1.0, x / uSeam ) ); }
   vec3 w = pow( abs( P ), vec3( uTri ) ); w /= w.x + w.y + w.z;   // tiled from three sides: no pinching at the poles
   vec3 q = P * uTile.x;
   return texture( uImg, q.zy + uOffs ) * w.x + texture( uImg, q.xz + uOffs ) * w.y + texture( uImg, q.xy + uOffs ) * w.z; }
@@ -247,12 +270,20 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
 uniform sampler2D uFA, uFB, uFC;   // what's below, blurred
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   vec4 fa = texture( uFA, local( vec2( 0.0 ) ) ), fb = texture( uFB, local( vec2( 0.0 ) ) ), fc = texture( uFC, local( vec2( 0.0 ) ) );
-  m = Mat( fa.rgb, fa.a, fb.r, fb.g, fc.rgb, fb.b ); }`,
+  m = Mat( fa.rgb, fa.a, fb.r, fb.g, fc.rgb, fb.b ); gAlpha = fc.a; }`,
+  // a parent's result (drawn alone, then its children) over what's below; coverage in C.a
+  group: `
+uniform sampler2D uGrA, uGrB, uGrC;
+void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
+  vec4 ga = texture( uGrA, local( vec2( 0.0 ) ) ), gb = texture( uGrB, local( vec2( 0.0 ) ) ), gc = texture( uGrC, local( vec2( 0.0 ) ) );
+  m = Mat( ga.rgb, ga.a, gb.r, gb.g, gc.rgb, gb.b ); float t = clamp( gc.a, 0.0, 1.0 ); k = Cov( t, t, t, t, t );
+  gRegion = floor( gb.a + 0.5 ); }`,
 };
 
 // Separable gaussian over all three targets; along the row the radius grows towards the poles (same arc).
 const BLUR_FS = HEAD + `
 uniform sampler2D sA, sB, sC; uniform vec2 dir; uniform float radDeg;
+uniform int prem;   // weighted by the coverage in C.a: 0 in plain, out premultiplied; 1 in premultiplied, out plain
 layout( location = 0 ) out vec4 oA; layout( location = 1 ) out vec4 oB; layout( location = 2 ) out vec4 oC;
 void main() {
   vec2 uv = mapUV();
@@ -264,10 +295,13 @@ void main() {
     float d = float( i ) * st; if( abs( d ) > r * 1.5 + 0.5 ) continue;
     float w = exp( -0.5 * d * d / ( sigma * sigma ) );
     vec2 t = local( dir * d );
-    vec4 sb = texture( sB, t );
-    a += texture( sA, t ) * w; b += vec4( sb.rgb, 0.0 ) * w; c += texture( sC, t ) * w; wsum += w; }
+    vec4 sa = texture( sA, t ), sb = texture( sB, t ), sc = texture( sC, t );
+    float al = prem == 0 ? sc.a : 1.0;
+    a += sa * al * w; b += vec4( sb.rgb * al, 0.0 ) * w; c += vec4( sc.rgb * al, sc.a ) * w; wsum += w; }
   vec4 b0 = texture( sB, local( vec2( 0.0 ) ) );
-  oA = a / wsum; oB = vec4( b.rgb / wsum, b0.a ); oC = c / wsum;
+  a /= wsum; b /= wsum; c /= wsum;
+  if( prem == 1 ) { float q = c.a > 1e-4 ? 1.0 / c.a : 0.0; a *= q; b.rgb *= q; c.rgb *= q; }
+  oA = a; oB = vec4( b.rgb, b0.a ); oC = c;
 }`;
 
 // The exported maps from the accumulation.
@@ -366,6 +400,20 @@ const NOISE_KINDS = ['fbm', 'ridged', 'billow', 'cells', 'cellEdges', 'craters',
 const ADJ_KINDS = ['hsl', 'brightnessContrast', 'levels', 'gradientMap', 'threshold', 'invert', 'terrace'];
 const REGIONS = {land: 0, mountain: 1, water: 2, deep: 3, ice: 4, lava: 5};
 const hex3 = (h) => { const s = String(h || '#808080').replace('#', ''); return [0, 2, 4].map(i => parseInt(s.substr(i, 2), 16) / 255 || 0); };
+// The layers as a tree: [{L, kids: [...]}], bottom to top, from layer.parent (a parent's id; a missing parent or a
+// loop makes a layer top-level). flattenTree gives the order compose expects: each layer right above its children.
+function layerTree(layers) {
+  const byId = new Map();
+  for (const L of layers) if (L && L.id != null && !byId.has(L.id)) byId.set(L.id, {L, kids: []});
+  const roots = [];
+  for (const n of byId.values()) {
+    let p = n.L.parent != null ? byId.get(n.L.parent) : null;
+    for (let q = p, steps = 0; q; q = q.L.parent != null ? byId.get(q.L.parent) : null) if (q === n || ++steps > byId.size) { p = null; break; }
+    (p ? p.kids : roots).push(n);
+  }
+  return roots;
+}
+function flattenTree(nodes, out = []) { for (const n of nodes) { flattenTree(n.kids, out); out.push(n.L); } return out; }
 function seedOf(s) { let x = (Math.floor(+s) || 0) >>> 0; x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0; x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0; return (x ^ (x >>> 16)) >>> 0; }
 
 class Composer {
@@ -490,6 +538,7 @@ class Composer {
     if (this.docW === w && this.docH === h) return;
     this.docW = w; this.docH = h;
     this.freeSet(this.sets && this.sets[0]); this.freeSet(this.sets && this.sets[1]); this.freeSet(this.tmp);
+    this.freePool(this.gpool); this.gpool = null;
     if (this.check) this.freeSet(this.check.set);
     this.sets = null; this.check = null;
     if (this.finals) Object.values(this.finals).forEach(t => this.free(t));
@@ -509,23 +558,32 @@ class Composer {
     this.frame = (this.frame | 0) + 1;   // generators cache per frame what a painted guide changes
     this.ensurePreview();
     const w = this.docW, h = this.docH, geo = {fullW: w, fullH: h, offY: 0};
-    const layers = doc.layers;
-    from = Math.max(0, Math.min(from | 0, layers.length));
-    if (this.check && this.check.k !== from) { this.freeSet(this.check.set); this.check = null; }
-    let start = 0, cur = 0;
-    if (this.check) { this.copySet(this.check.set, this.sets[0], w, h, geo); start = from; }
-    else this.clear(this.sets[0], w, h, geo, doc);
-    for (let i = start; i < layers.length; i++) {
-      if (i === from && from > 0 && !this.check) {   // keep what's below the layer being worked on: repaints start there
-        this.check = {k: from, set: this.newSet(w, h)};
-        this.copySet(this.sets[cur], this.check.set, w, h, geo);
+    const layers = doc.layers, roots = layerTree(layers), flat = flattenTree(roots);
+    // repaints start at the top-level layer (with its children) the change is in; only when the array is in tree order
+    const inOrder = flat.length === layers.length && flat.every((l, i) => l === layers[i]);
+    const starts = []; let n = 0;
+    for (const r of roots) { starts.push(n); n += flattenTree([r]).length; }
+    from = inOrder ? Math.max(0, Math.min(from | 0, layers.length)) : 0;
+    let fromS = 0; for (const s of starts) if (s <= from) fromS = s;
+    if (from >= layers.length) fromS = layers.length;
+    if (this.check && this.check.k !== fromS) { this.freeSet(this.check.set); this.check = null; }
+    let a = this.sets[0], b = this.sets[1];
+    const skip = this.check ? fromS : 0;
+    if (this.check) this.copySet(this.check.set, a, w, h, geo);
+    else this.clear(a, w, h, geo, doc);
+    this.gpool = this.gpool || this.newPool(w, h);
+    for (let ri = 0; ri <= roots.length; ri++) {
+      const s = ri < roots.length ? starts[ri] : layers.length;
+      if (s < skip) continue;
+      if (s === fromS && fromS > 0 && !this.check) {   // keep what's below the layer being worked on: repaints start there
+        this.check = {k: fromS, set: this.newSet(w, h)};
+        this.copySet(a, this.check.set, w, h, geo);
       }
-      const L = layers[i];
-      if (!L.visible) continue;
-      this.layerPass(doc, L, this.sets[cur], this.sets[1 - cur], w, h, geo, this.tmp);
-      cur = 1 - cur;
+      if (ri === roots.length) break;
+      const r = this.runNodes(doc, [roots[ri]], a, b, w, h, geo, this.tmp, this.gpool);
+      if (r !== a) { b = a; a = r; }
     }
-    this.acc = this.sets[cur];
+    this.acc = a;
     const f = this.finals;
     this.finish(doc, this.acc, [f.base, f.normal, f.orm, f.emissive, f.clouds], w, h, geo, opt.normalGL);
     const gl = this.gl;
@@ -546,37 +604,44 @@ class Composer {
     this.draw(dst, w, h, geo);
   }
   bumpK(doc) { return 0.05 * (doc.bump ?? 1); }
-  layerPass(doc, L, src, dst, w, h, geo, tmp) {
+  // sets for parents' own results, two per level of nesting
+  newPool(w, h) { return {w, h, levels: []}; }
+  freePool(pool) { if (pool) for (const lv of pool.levels) { this.freeSet(lv[0]); this.freeSet(lv[1]); } }
+  poolAt(pool, depth) { return pool.levels[depth] || (pool.levels[depth] = [this.newSet(pool.w, pool.h), this.newSet(pool.w, pool.h)]); }
+  // Layers (tree nodes, bottom to top) over set a, ping-ponging with b; returns the set that holds the result.
+  runNodes(doc, nodes, a, b, w, h, geo, tmp, pool, depth = 0) {
+    for (const n of nodes) {
+      if (!n.L.visible) continue;
+      if (!n.kids.some(k => k.L.visible)) { this.layerPass(doc, n.L, a, b, w, h, geo, tmp); [a, b] = [b, a]; continue; }
+      const [g0, g1] = this.poolAt(pool, depth);
+      this.layerPass(doc, n.L, a, g0, w, h, geo, tmp, {iso: true});
+      const r = this.runNodes(doc, n.kids, g0, g1, w, h, geo, tmp, pool, depth + 1);
+      this.layerPass(doc, n.L, a, b, w, h, geo, tmp, {group: r});
+      [a, b] = [b, a];
+    }
+    return a;
+  }
+  layerPass(doc, L, src, dst, w, h, geo, tmp, opt = {}) {
+    if (opt.group) return this.groupPass(doc, L, src, dst, w, h, geo, opt.group);
     const type = L.type;
     if (type === 'filter') {   // blur what's below into tmp (two passes through dst), then mix by the mask
       const p = this.prog('blur', BLUR_FS);
       this.use(p); this.sampler('sA', src[0]); this.sampler('sB', src[1]); this.sampler('sC', src[2]);
-      this.u2f('dir', 1, 0); this.u1f('radDeg', L.params.radius ?? 1);
+      this.u2f('dir', 1, 0); this.u1f('radDeg', L.params.radius ?? 1); this.u1i('prem', 0);
       this.draw(dst, w, h, geo);
       this.use(p); this.sampler('sA', dst[0]); this.sampler('sB', dst[1]); this.sampler('sC', dst[2]);
-      this.u2f('dir', 0, 1); this.u1f('radDeg', L.params.radius ?? 1);
+      this.u2f('dir', 0, 1); this.u1f('radDeg', L.params.radius ?? 1); this.u1i('prem', 1);
       this.draw(tmp, w, h, geo);
     }
     const gen = window.GENERATORS && window.GENERATORS[type];   // generators/*.js
     const gst = gen && gen.prepare ? gen.prepare(this, doc, L) : null;
     const p = this.prog('layer:' + type, HEAD + NOISE + BLEND + LAYER_COMMON + (gen ? gen.glsl : LAYER_CODE[type]) + LAYER_MAIN);
     this.use(p);
-    this.sampler('pA', src[0]); this.sampler('pB', src[1]); this.sampler('pC', src[2]);
-    const ch = L.channels || {};
-    this.u1f('uOpacity', L.opacity ?? 1);
+    this.common(doc, L, src, opt.iso);
     this.u1i('uBlend', Math.max(0, BLENDS.indexOf(L.blend || 'normal')));
     this.u1i('uHBlend', type === 'paint' ? 1 : Math.max(0, HBLENDS.indexOf(L.heightBlend || 'normal')));
-    this.u4f('uChan', [ch.color ? 1 : 0, ch.height ? 1 : 0, ch.rough ? 1 : 0, ch.emissive ? 1 : 0]);
-    this.u1f('uChanCl', ch.clouds ? 1 : 0);
     this.u1f('uRegion', L.region === 'auto' ? -2 : L.region && REGIONS[L.region] !== undefined ? REGIONS[L.region] : -1);
-    const mk = L.mask || {}, r = this.r(L);
-    this.sampler('uMaskTex', mk.paint && r.mask ? r.mask : this.white);
-    this.u1f('uHasMask', mk.paint && r.mask ? 1 : 0); this.u1f('uMaskInv', mk.invert ? 1 : 0);
-    const win = (m) => m && m.on ? [1, m.min ?? 0, m.max ?? 1, m.soft ?? 0.02] : [0, 0, 0, 0];
-    this.u4f('uMH', win(mk.height)); this.u4f('uMS', win(mk.slope)); this.u4f('uML', win(mk.lat));
-    this.u4f('uMN', [mk.edge ? (mk.edgeAmount ?? 0.3) : 0, mk.edgeScale ?? 6, mk.latSigned ? 1 : 0, 0]);
-    this.gl.uniform1ui(this.L('seedU'), seedOf(L.params.seed ?? 1));
-    this.u1f('bumpK', this.bumpK(doc));
+    const r = this.r(L);
     this.gradient(L.params.gradient);
     const P = L.params || {};
     if (type === 'fill' || type === 'image') {
@@ -599,7 +664,7 @@ class Composer {
       this.sampler('uImg', r.img || this.white);
       this.u1i('uMap', P.mapping === 'triplanar' ? 1 : 0);
       this.u2f('uTile', P.tile ?? 1, P.mapping === 'triplanar' ? (P.tile ?? 1) : (P.tileY ?? P.tile ?? 1)); this.u2f('uOffs', P.offsetX ?? 0, P.offsetY ?? 0);
-      this.u1f('uTri', P.sharpness ?? 4); this.u1f('uHFromL', P.heightFromImage ? 1 : 0);
+      this.u1f('uTri', P.sharpness ?? 4); this.u1f('uSeam', P.mapping === 'triplanar' ? 0 : (P.seam ?? 0)); this.u1f('uHFromL', P.heightFromImage ? 1 : 0);
       this.u1f('uHLo', P.heightFromImage ? (P.heightLow ?? 0) : (P.height ?? 0.5)); this.u1f('uHHi', P.heightHigh ?? 1);
       this.u1f('uClFromL', P.cloudsFromImage ? 1 : 0); this.u1f('uEmFromImg', P.emissiveFromImage ? 1 : 0);
     }
@@ -621,6 +686,32 @@ class Composer {
     }
     if (type === 'filter') { this.sampler('uFA', tmp[0]); this.sampler('uFB', tmp[1]); this.sampler('uFC', tmp[2]); }
     if (gen) gen.bind(this, doc, L, gst);
+    this.draw(dst, w, h, geo);
+  }
+  // what every layer pass binds: what's below, opacity, channels, masks
+  common(doc, L, src, iso) {
+    this.sampler('pA', src[0]); this.sampler('pB', src[1]); this.sampler('pC', src[2]);
+    const ch = L.channels || {}, mk = L.mask || {}, r = this.r(L);
+    this.u1f('uOpacity', L.opacity ?? 1); this.u1f('uIso', iso ? 1 : 0);
+    this.u4f('uChan', [ch.color ? 1 : 0, ch.height ? 1 : 0, ch.rough ? 1 : 0, ch.emissive ? 1 : 0]);
+    this.u1f('uChanCl', ch.clouds ? 1 : 0);
+    this.sampler('uMaskTex', mk.paint && r.mask ? r.mask : this.white);
+    this.u1f('uHasMask', mk.paint && r.mask ? 1 : 0); this.u1f('uMaskInv', mk.invert ? 1 : 0);
+    const win = (m) => m && m.on ? [1, m.min ?? 0, m.max ?? 1, m.soft ?? 0.02] : [0, 0, 0, 0];
+    this.u4f('uMH', win(mk.height)); this.u4f('uMS', win(mk.slope)); this.u4f('uML', win(mk.lat));
+    this.u4f('uMN', [mk.edge ? (mk.edgeAmount ?? 0.3) : 0, mk.edgeScale ?? 6, mk.latSigned ? 1 : 0, 0]);
+    this.gl.uniform1ui(this.L('seedU'), seedOf((L.params && L.params.seed) ?? 1));
+    this.u1f('bumpK', this.bumpK(doc));
+  }
+  // a parent's result g (drawn alone, then its children) over src by the parent's opacity and masks; its blend modes
+  // are already in g
+  groupPass(doc, L, src, dst, w, h, geo, g) {
+    this.use(this.prog('layer:group', HEAD + NOISE + BLEND + LAYER_COMMON + LAYER_CODE.group + LAYER_MAIN));
+    this.common(doc, L, src, false);
+    this.u1i('uBlend', 0); this.u1i('uHBlend', 0);
+    this.u1f('uRegion', L.region ? -2 : -1);
+    this.gradient(null);
+    this.sampler('uGrA', g[0]); this.sampler('uGrB', g[1]); this.sampler('uGrC', g[2]);
     this.draw(dst, w, h, geo);
   }
   gradient(g, sfx = '') {   // into uGN, uGP, uGC (+ sfx: generators have more than one)
@@ -666,7 +757,7 @@ class Composer {
     const whole = W <= 2048, margin = whole ? 0 : Math.max(16, Math.ceil(H / 180 * 6));
     const stripH = whole ? H : Math.max(64, Math.floor((1 << 22) / W / 8) * 8);
     const th = whole ? H : stripH + 2 * margin;
-    const sets = [this.newSet(W, th), this.newSet(W, th)], tmp = this.newSet(W, th);
+    const sets = [this.newSet(W, th), this.newSet(W, th)], tmp = this.newSet(W, th), pool = this.newPool(W, th);
     const fin = keys.map(k => this.tex(W, th, SRGB_MAP[k] ? 'srgb8' : 'rgba8', null));
     const stats = {emissiveMax: 0, cloudsMax: 0};
     this.frame = (this.frame | 0) + 1;
@@ -674,9 +765,8 @@ class Composer {
       for (let y0 = 0; y0 < H; y0 += stripH) {
         const rows = Math.min(stripH, H - y0), geo = {fullW: W, fullH: H, offY: y0 - margin};
         this.clear(sets[0], W, th, geo, doc);
-        let cur = 0;
-        for (const L of doc.layers) { if (!L.visible) continue; this.layerPass(doc, L, sets[cur], sets[1 - cur], W, th, geo, tmp); cur = 1 - cur; }
-        this.finish(doc, sets[cur], fin, W, th, geo, opt && opt.normalGL);
+        const res = this.runNodes(doc, layerTree(doc.layers), sets[0], sets[1], W, th, geo, tmp, pool);
+        this.finish(doc, res, fin, W, th, geo, opt && opt.normalGL);
         keys.forEach((k, i) => {
           const px = this.readRGBA(fin[i], 0, margin, W, rows), rgb = new Uint8Array(W * rows * 3);
           let mx = 0;
@@ -686,7 +776,7 @@ class Composer {
           onStrip(k, y0, rows, rgb);
         });
       }
-    } finally { this.freeSet(sets[0]); this.freeSet(sets[1]); this.freeSet(tmp); fin.forEach(t => this.free(t)); }
+    } finally { this.freeSet(sets[0]); this.freeSet(sets[1]); this.freeSet(tmp); this.freePool(pool); fin.forEach(t => this.free(t)); }
     return stats;
   }
   // One preview map scaled to w x h, RGBA bytes (thumbnails, the rim colour).
@@ -842,5 +932,5 @@ function toHalf(v) {
 }
 
 window.Composer = Composer;
-window.ComposerConst = {BLENDS, HBLENDS, NOISE_KINDS, ADJ_KINDS, REGIONS, HEAD, NOISE, seedOf, hex3};
+window.ComposerConst = {BLENDS, HBLENDS, NOISE_KINDS, ADJ_KINDS, REGIONS, HEAD, NOISE, seedOf, hex3, layerTree, flattenTree};
 })();

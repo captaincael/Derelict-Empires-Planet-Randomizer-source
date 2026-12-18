@@ -15,7 +15,7 @@ if (!TB || !M) { console.error('planet-gpu.js needs topobathy.js and planet-mode
 const K = () => window.ComposerConst;
 const EW = 512, EH = 256, CW = 256, CH = 128;
 const FLUIDS = {none: 0, liquid: 1, ice: 2, lava: 3};
-const VIEWS = {result: 0, elevation: 1, continents: 2, plates: 3, temperature: 4, humidity: 5, cover: 6};
+const VIEWS = {result: 0, elevation: 1, continents: 2, plates: 3, temperature: 4, humidity: 5, cover: 6, civ: 7};
 
 // ---------- the settings a layer reads ----------
 const planetOf = (doc, L) => (doc && doc.planets && L.params && doc.planets[L.params.planet]) || null;
@@ -543,5 +543,5 @@ function stats(c, doc, id) {
 }
 
 if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)
-window.PLANET_GPU = {ORDER, makeGroup, stats, fields, planetOf, terrainOf, TYPES};
+window.PLANET_GPU = {ORDER, makeGroup, stats, fields, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
 })();

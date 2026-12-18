@@ -97,7 +97,7 @@ function build() {
   </section>
   <section>
     <div class="btns full"><button class="primary big" id="hbExport">Export to Hyperborea</button></div>
-    <div class="hint">Data files it changes are copied to Saved/PlanetRandomizer/backups first. The Hyperborea editor keeps textures it has loaded: after re-exporting a name it already showed, restart the editor (or export under a new name).</div>
+    <div class="hint">Data files it changes are copied to Saved/PlanetStudio/backups first. The Hyperborea editor keeps textures it has loaded: after re-exporting a name it already showed, restart the editor (or export under a new name).</div>
     <div id="hbLog" class="plog" style="max-height:220px"></div>
   </section>`;
 
@@ -113,6 +113,7 @@ function build() {
   slider('hbClOp', 'cloudOpacity', v => v.toFixed(2));
   slider('hbClSp', 'cloudSpeed', v => v.toFixed(4));
   $('hbAtmoAuto').checked = MAT.atmoAuto;
+  hexPicker($('hbAtmoCol'));
   $('hbAtmoCol').value = lin2hex(MAT.atmoColor);
   $('hbAtmoAuto').onchange = () => { MAT.atmoAuto = $('hbAtmoAuto').checked; saveMat(); syncMat(); };
   $('hbAtmoCol').oninput = () => { MAT.atmoColor = hex2lin($('hbAtmoCol').value); MAT.atmoAuto = false; $('hbAtmoAuto').checked = false; saveMat(); };

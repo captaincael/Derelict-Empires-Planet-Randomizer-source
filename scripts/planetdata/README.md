@@ -66,4 +66,10 @@ python build_priors.py        # -> app/data/earth-priors.js, out/cover_rgb.png (
   - NDVI and the land's mean Sentinel-2 colour.
   It also holds each cover's colour by temperature, and by temperature and humidity (`coverRgbTH`). Where a cell has few pixels, it leans on its temperature's colour. Climates with no samples (65 of 256 cells) are filled from their neighbours.
 
+- **civ:** Esri built-up land and crops from TerraMesh, for the Civilisation generator.
+  - Earth's shares of land: built 3.43%, crops 12.2%.
+  - Both by climate, on the cover table's 16 × 16 axes, then by height and by distance from the coast (as factors left over after the climate), and in mountains (GMBA: built 0.84, crops 0.57 times the lowland share).
+  - The built share's quantiles over land, so the generator gives each place Earth's spread of built share.
+  - Built-up land's and cropland's Sentinel-2 colours by climate.
+
 `node test/priors.js` (part of `npm test`) checks that the priors load and still say what Earth says. For example: warm and wet is forest, hot and dry is bare, the subtropical interiors are dry, and the lapse rate is plausible.

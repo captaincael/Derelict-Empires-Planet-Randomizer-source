@@ -43,12 +43,37 @@ function defaults() {
     // surface
     gradient: ROCK(), basinGradient: BASIN(), soilRock: 0.15, soilHue: 0, soilSat: 1, soilBright: 0, landRough: 0.85, basinRough: 0.85,
     rockGain: gainLand,
+    // civilisation (civ.js; the layer is added by its own button): Earth today by default
+    ...civDefaults(),
   };
 }
+// Earth's built-up and farmed shares of land (Esri land cover in TerraMesh: 3.4% and 12%)
+const EC = () => (E && E.civ) || {builtShare: 0.034, cropShare: 0.12};
+function civDefaults() {
+  return {
+    civPreset: 'Earth today', civBuilt: EC().builtShare, civFarm: EC().cropShare, civCities: 160, civZipf: 1, civCitySize: 1, civCluster: 1.5, civClimate: 1, civCoast: 1,
+    civTowns: 0.5, civRoads: 1, civRoadReach: 10, civRings: 0, civRingSize: 1, civRingGaps: 0.5,
+    civGlow: 0.6, civLight: '#ffb35c', civLight2: '#e6edff', civWhite: 0.25, civHalo: 0.35, civRoadLight: 0.5, civScale: 1, civDark: 0, civFarmVivid: 1,
+  };
+}
+// development presets (the Civilisation tab's first row): each sets these keys
+const CIV_PRESETS = {
+  'None': {civBuilt: 0, civFarm: 0, civCities: 0, civRoads: 0, civTowns: 0, civRings: 0},
+  'Frontier': {civBuilt: 0.004, civFarm: 0.03, civCities: 40, civRoads: 0.6, civTowns: 0.2, civRings: 0, civCluster: 2.5},
+  'Earth today': {},
+  'Dense': {civBuilt: 0.15, civFarm: 0.3, civCities: 320, civRoads: 1.5, civTowns: 1, civHalo: 0.5, civRings: 0},
+  'Ecumenopolis': {civBuilt: 0.97, civFarm: 0, civCities: 500, civRoads: 2, civTowns: 2, civClimate: 0.2, civCluster: 0.5, civDark: 0.45, civGlow: 0.45, civHalo: 0.5, civRings: 0.1},
+  'Arcology world': {civBuilt: 0.02, civFarm: 0.02, civCities: 70, civRoads: 1.2, civTowns: 0.2, civRings: 0.85, civRingSize: 1.4, civLight: '#ff9a3c', civWhite: 0, civDark: 0.2, civGlow: 0.9},
+};
+const CIV_KEYS = Object.keys(civDefaults());
+function civPreset(name) { return Object.assign(civDefaults(), clone(CIV_PRESETS[name] || {}), {civPreset: CIV_PRESETS[name] ? name : 'Earth today'}); }
 // the settings that only colour things: changing them leaves the elevation and climate fields alone
 const COLOUR_ONLY = new Set(['preset', 'view', 'vivid', 'brightness', 'fluidGradient', 'fluidRough', 'fluidEmissive', 'fluidGlow', 'cloudCover', 'cloudScale', 'cloudStretch', 'cloudSwirl', 'cloudSharp',
   'life', 'vegDensity', 'vegHue', 'vegSat', 'vegBright', 'patchiness', 'realism', 'polarIce', 'iceLine', 'seaIce', 'seaIceT', 'iceColor', 'iceRough', 'iceEdge',
-  'gradient', 'basinGradient', 'soilHue', 'soilSat', 'soilBright', 'landRough', 'basinRough', 'earthDetail', 'detailScale', 'craters', 'craterScale', 'craterDepth', 'deepAt', 'flatten']);
+  'gradient', 'basinGradient', 'soilHue', 'soilSat', 'soilBright', 'landRough', 'basinRough', 'earthDetail', 'detailScale', 'craters', 'craterScale', 'craterDepth', 'deepAt', 'flatten',
+  // the civilisation has fields of its own (civ.js), worked out from these fields
+  'civPreset', 'civBuilt', 'civFarm', 'civCities', 'civZipf', 'civCitySize', 'civCluster', 'civClimate', 'civCoast', 'civTowns', 'civRoads', 'civRoadReach', 'civRings', 'civRingSize', 'civRingGaps',
+  'civGlow', 'civLight', 'civLight2', 'civWhite', 'civHalo', 'civRoadLight', 'civScale', 'civDark', 'civFarmVivid']);
 
 // ---------- presets ----------
 const PRESETS = {
@@ -217,6 +242,6 @@ function coverTables() {
   return {F, G, M, K, K2, NT, NH, t: c.t, h: c.h};
 }
 
-window.PLANET_MODEL = {defaults, PRESETS, PRESET_NAMES, fromPreset, randomize, curves, coverTables, cellsOf, earthLat, globalT, contrast, insolation, profile, earthFit, COLOUR_ONLY,
+window.PLANET_MODEL = {defaults, civDefaults, CIV_PRESETS, CIV_KEYS, civPreset, PRESETS, PRESET_NAMES, fromPreset, randomize, curves, coverTables, cellsOf, earthLat, globalT, contrast, insolation, profile, earthFit, COLOUR_ONLY,
   gradients: {ROCK, BASIN, WATER, ICEW, LAVA}, hasPriors: !!E};
 })();

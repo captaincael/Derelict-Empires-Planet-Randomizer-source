@@ -1,4 +1,4 @@
-// Electron main process: Derelict Empires Planet Randomizer.
+// Electron main process: Derelict Empires Planet Studio (until 6.0: the Planet Randomizer).
 // The generator runs on worker threads here (engine/pool.js); the window asks for everything through one IPC
 // call, by the old Go server's endpoint names (api.js).
 //   --project "<Hyperborea project folder>"   (the Hyperborea editor's HyBrazil entry passes ${project})
@@ -20,6 +20,18 @@ const argProject = (() => { const i = argv.indexOf("--project"); return i >= 0 ?
 const OPENS = /\.(dplanet|json)$/i;
 const argParams = argv.find((a) => OPENS.test(a) && fs.existsSync(a)) || null;
 
+// The app was the "Derelict Empires Planet Randomizer": on the first start under the new name, bring its settings and
+// saved preferences (Local Storage) across. The old folder is left as it was.
+if (!process.env.PR_USER_DATA) {
+  const now = app.getPath("userData"), old = path.join(app.getPath("appData"), "Derelict Empires Planet Randomizer");
+  if (old !== now && !fs.existsSync(path.join(now, "settings.json")) && fs.existsSync(path.join(old, "settings.json"))) {
+    try {
+      fs.mkdirSync(now, { recursive: true });
+      fs.copyFileSync(path.join(old, "settings.json"), path.join(now, "settings.json"));
+      if (fs.existsSync(path.join(old, "Local Storage"))) fs.cpSync(path.join(old, "Local Storage"), path.join(now, "Local Storage"), { recursive: true });
+    } catch (e) { /* start fresh */ }
+  }
+}
 const settingsFile = path.join(app.getPath("userData"), "settings.json");
 let settings = {};
 try { settings = JSON.parse(fs.readFileSync(settingsFile, "utf8")); } catch (e) { settings = {}; }
@@ -58,13 +70,13 @@ ipcMain.handle("saveFile", async (_e, o = {}) => {
   return r.canceled ? null : r.filePath;
 });
 ipcMain.handle("readText", (_e, p) => { try { return { path: p, text: fs.readFileSync(p, "utf8") }; } catch (err) { return { __error: err.message }; } });
-ipcMain.handle("confirm", (_e, o) => dialog.showMessageBoxSync(win, { type: o.type || "question", buttons: o.buttons || ["OK", "Cancel"], defaultId: 0, cancelId: (o.buttons || ["OK", "Cancel"]).length - 1, title: o.title || "Planet Randomizer", message: o.message, detail: o.detail || "" }));
+ipcMain.handle("confirm", (_e, o) => dialog.showMessageBoxSync(win, { type: o.type || "question", buttons: o.buttons || ["OK", "Cancel"], defaultId: 0, cancelId: (o.buttons || ["OK", "Cancel"]).length - 1, title: o.title || "Planet Studio", message: o.message, detail: o.detail || "" }));
 ipcMain.handle("argParams", () => (argParams ? { path: argParams, text: "" } : null));
 
 function create() {
   win = new BrowserWindow({
     width: 1680, height: 1000, minWidth: 1180, minHeight: 700,
-    backgroundColor: "#0c0e12", title: "Derelict Empires Planet Randomizer",
+    backgroundColor: "#0c0e12", title: "Derelict Empires Planet Studio",
     icon: path.join(__dirname, "icon.png"),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false },
   });

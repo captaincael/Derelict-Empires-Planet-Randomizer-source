@@ -17,7 +17,7 @@
 // document; older ones have the old generator's _params.json) and
 // ue/Material/Planet_Material/Generated/<Name>.hbmat. Existing data files are edited in place, text only (the
 // rest of the file, number formatting included, stays as it was); a copy of each goes to
-// Saved/PlanetRandomizer/backups/<time>/ first, outside Content so the editor never takes it for an asset.
+// Saved/PlanetStudio/backups/<time>/ first, outside Content so the editor never takes it for an asset.
 // New files get their .hbid when the Hyperborea editor next scans the project; .hbid files are never touched.
 "use strict";
 const fs = require("fs");
@@ -104,7 +104,7 @@ function setField(text, key, literal, scopeStart = 0) {
 let backupDir = null;
 function backup(dir, abs) {
   if (!exists(abs)) return null;
-  if (!backupDir || backupDir.project !== dir) backupDir = { project: dir, path: path.join(dir, "Saved", "PlanetRandomizer", "backups", stamp()) };
+  if (!backupDir || backupDir.project !== dir) backupDir = { project: dir, path: path.join(dir, "Saved", "PlanetStudio", "backups", stamp()) };
   const to = path.join(backupDir.path, path.relative(assetsOf(dir), abs));
   fs.mkdirSync(path.dirname(to), { recursive: true });
   if (!exists(to)) fs.copyFileSync(abs, to); // the first copy this session is the one to go back to
@@ -143,7 +143,7 @@ function readTypes(dir) {
         ScaleMin: o.ScaleRange ? o.ScaleRange.X : 1, ScaleMax: o.ScaleRange ? o.ScaleRange.Y : 1, BaseHazard: o.HazardRatingBase } : j;
       out.push({ rel, file: f, name: t.Name || f.replace(/_Type\.hbdata$/i, ""), describe: t.Description || "", material: t.Material || "",
         mesh: t.Mesh || "", canBeMoon: !!t.CanBeMoon, scaleMin: t.ScaleMin ?? 1, scaleMax: t.ScaleMax ?? 1,
-        hazard: t.BaseHazard ?? 100, generated: /Planet Randomizer/.test(d.head), old: !!o });
+        hazard: t.BaseHazard ?? 100, generated: /Planet (Randomizer|Studio)/.test(d.head), old: !!o });
     } catch (e) { out.push({ rel, file: f, name: f, error: e.message }); }
   }
   return out;
@@ -218,7 +218,7 @@ function safeName(name, fallback) {
 // ---------- the material ----------
 const MAT_HEADER = (comment) => `# Hyperborea material (Material Editor). Plain text: edit it by hand if you like.
 # ${comment}
-# Written by the Derelict Empires Planet Randomizer (the planet master's graph, as Tools/ConvertUEData/make_body_materials.py writes it).
+# Written by the Derelict Empires Planet Studio (the planet master's graph, as Tools/ConvertUEData/make_body_materials.py writes it).
 color 1 1 1
 opacity 1
 roughness 0.5
@@ -383,7 +383,7 @@ function createType(dir, t) {
     set("ScaleMax", jsonFloat(Math.max(+t.scaleMin, +t.scaleMax)));
   }
   JSON.parse(body.slice(body.indexOf("{"))); // still valid
-  const head = `# Hyperborea data asset (PlanetType), made by the Derelict Empires Planet Randomizer from ${path.basename(tplRel)}.\n` +
+  const head = `# Hyperborea data asset (PlanetType), made by the Derelict Empires Planet Studio from ${path.basename(tplRel)}.\n` +
     "# Edit it in the editor or by hand.\n";
   if (exists(abs)) backup(dir, abs);
   writeText(abs, head + body);
