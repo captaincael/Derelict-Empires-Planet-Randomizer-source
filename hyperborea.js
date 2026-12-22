@@ -15,7 +15,8 @@
 //
 // Generated planets go to Textures/Planet_Textures/Generated/<Name>/ (textures + <Name>.dplanet, the layer
 // document; older ones have the old generator's _params.json) and
-// ue/Material/Planet_Material/Generated/<Name>.hbmat. Existing data files are edited in place, text only (the
+// ue/Material/Planet_Material/Generated/<Name>.hbmat, with the haze and clouds in <Name>_Atmosphere.hbmat beside it
+// (the game draws that one on a second, larger sphere). Existing data files are edited in place, text only (the
 // rest of the file, number formatting included, stays as it was); a copy of each goes to
 // Saved/PlanetStudio/backups/<time>/ first, outside Content so the editor never takes it for an asset.
 // New files get their .hbid when the Hyperborea editor next scans the project; .hbid files are never touched.
@@ -161,7 +162,7 @@ function readThemes(dir) {
 }
 function readMaterials(dir) {
   const assets = assetsOf(dir);
-  return walk(path.join(assets, PLANET_MAT_ROOT), (n) => n.toLowerCase().endsWith(".hbmat")).map((abs) => {
+  return walk(path.join(assets, PLANET_MAT_ROOT), (n) => n.toLowerCase().endsWith(".hbmat") && !n.endsWith(ATMO_SUFFIX + ".hbmat")).map((abs) => {
     const rel = toRel(assets, abs);
     return { rel, name: path.basename(abs, ".hbmat"), generated: rel.startsWith(MAT_DIR + "/") };
   }).sort((a, b) => a.rel.localeCompare(b.rel));
@@ -216,25 +217,26 @@ function safeName(name, fallback) {
 }
 
 // ---------- the material ----------
-const MAT_HEADER = (comment) => `# Hyperborea material (Material Editor). Plain text: edit it by hand if you like.
+const MAT_HEADER = (comment, { blend = "Opaque", unlit = false, color = "1 1 1" } = {}) => `# Hyperborea material (Material Editor). Plain text: edit it by hand if you like.
 # ${comment}
 # Written by the Derelict Empires Planet Studio (the planet master's graph, as Tools/ConvertUEData/make_body_materials.py writes it).
-color 1 1 1
+color ${color}
 opacity 1
 roughness 0.5
 metalness 0
 emissive 0 0 0 1
 normalStrength 1
-blend Opaque
+blend ${blend}
 alphaCutoff 0.5
 twoSided false
-unlit false
+unlit ${unlit}
 graph
 `;
 const v4 = (c, a = 1) => `${(+c[0]).toFixed(4)} ${(+c[1]).toFixed(4)} ${(+c[2]).toFixed(4)} ${a}`;
 
 // tex: { basecolor, ORM, normal, Emissive?, Clouds? } (paths relative to Content/assets)
-// opt: { atmosphere (0..), atmoColor [r,g,b] 0..1 linear, glow, clouds (bool), cloudOpacity, cloudSpeed, cloudColor }
+// opt: { glow, clouds, cloudOpacity, cloudSpeed } here. The haze and the clouds themselves are atmosphereText's; that
+// shell only adds light, so the ground goes dark where they cover it (their shadow), drifting with them.
 function materialText(name, tex, opt) {
   const o = opt || {};
   const lines = [];
@@ -244,11 +246,10 @@ function materialText(name, tex, opt) {
   node(2, "TextureSample", 0, -300, `SamplerType "Color" Texture "${tex.basecolor}"`);
   node(3, "TextureSample", 0, 0, `SamplerType "Linear" Texture "${tex.ORM}"`);
   node(4, "TextureSample", 0, 300, `SamplerType "Normal" Texture "${tex.normal}"`);
-  // atmosphere rim: Lerp(Inner, Outer, Fresnel), as in the planet master (UE's defaults are 0: no rim)
-  const atmo = Math.max(0, +o.atmosphere || 0), ac = o.atmoColor || [0.45, 0.65, 1.0];
+  // the planet master's rim parameters, at UE's defaults (0: no rim): the haze is the atmosphere shell's
   node(5, "VectorParameter", 300, -650, `Default "0 0 0 0" Name "AtmosphereInnerColor"`);
-  node(6, "VectorParameter", 300, -500, `Default "${atmo > 0 ? v4(ac.map((c) => c * atmo), 0) : "0 0 0 0"}" Name "AtmosphereOuterColor"`);
-  node(7, "Fresnel", 300, -350, `Exponent "${o.fresnel || 5}" BaseReflect "0.01"`);
+  node(6, "VectorParameter", 300, -500, `Default "0 0 0 0" Name "AtmosphereOuterColor"`);
+  node(7, "Fresnel", 300, -350, `Exponent "5" BaseReflect "0.01"`);
   node(8, "Lerp", 600, -450);
   link(5, 0, 8, 0); link(6, 0, 8, 1); link(7, 0, 8, 2);
   let emissiveOut = [8, 0];
@@ -262,16 +263,17 @@ function materialText(name, tex, opt) {
     emissiveOut = [12, 0];
   }
   let baseOut = [2, 0];
-  if (tex.Clouds && o.clouds) { // the cloud map over the ground, drifting east
+  if (tex.Clouds && o.clouds) {
     node(13, "Panner", -300, -800, `SpeedX "${(+o.cloudSpeed || 0).toFixed(5)}" SpeedY "0"`);
     node(14, "TextureSample", 0, -800, `SamplerType "Linear" Texture "${tex.Clouds}"`);
-    node(15, "ScalarParameter", 300, -950, `Name "CloudOpacity" Default "${(+o.cloudOpacity >= 0 ? +o.cloudOpacity : 0.9).toFixed(3)}"`);
-    node(16, "Multiply", 600, -850);
-    node(17, "Constant3Vector", 600, -1000, `RGB "${(o.cloudColor || [0.88, 0.88, 0.88]).map((c) => (+c).toFixed(3)).join(" ")}"`);
-    node(18, "Lerp", 900, -300);
-    link(13, 0, 14, 0); link(14, 1, 16, 0); link(15, 0, 16, 1);
-    link(2, 0, 18, 0); link(17, 0, 18, 1); link(16, 0, 18, 2);
+    node(15, "ScalarParameter", 0, -950, `Name "CloudOpacity" Default "${(+o.cloudOpacity >= 0 ? +o.cloudOpacity : 0.9).toFixed(3)}"`);
+    node(16, "Multiply", 300, -850);
+    node(17, "OneMinus", 600, -850);
+    node(18, "Multiply", 900, -300);
+    link(13, 0, 14, 0); link(14, 1, 16, 0); link(15, 0, 16, 1); link(16, 0, 17, 0);
+    link(2, 0, 18, 0); link(17, 0, 18, 1);
     baseOut = [18, 0];
+    if (tex.Emissive) { node(19, "Multiply", 900, 100); link(emissiveOut[0], emissiveOut[1], 19, 0); link(17, 0, 19, 1); emissiveOut = [19, 0]; }
   }
   link(baseOut[0], baseOut[1], 1, 0);   // Base Color
   link(3, 3, 1, 1);                     // Metallic <- ORM.B
@@ -279,7 +281,86 @@ function materialText(name, tex, opt) {
   link(emissiveOut[0], emissiveOut[1], 1, 3);
   link(4, 0, 1, 6);                     // Normal
   return MAT_HEADER(`Generated planet ${name}: basecolor, ORM (G roughness, B metallic) and normal` +
-    (tex.Emissive ? ", emissive x EmissiveGlow" : "") + (tex.Clouds && o.clouds ? ", drifting clouds" : "") + ".") + lines.join("\n") + "\nendgraph\n";
+    (tex.Emissive ? ", emissive x EmissiveGlow" : "") + (tex.Clouds && o.clouds ? ", dark under the clouds" : "") +
+    (hasAtmosphere(tex, o) ? `. Its haze and clouds: ${name}${ATMO_SUFFIX}.hbmat` : "") + ".") + lines.join("\n") + "\nendgraph\n";
+}
+
+// ---------- the atmosphere: haze and clouds on one shell round the planet ----------
+// After UE's BP_Planet / M_Atmosphere (Space_Scene): a second sphere a little larger than the planet, unlit and additive, whose
+// haze is as thick as the air the view ray passes through (so it glows at the limb and fades to nothing at the
+// shell's edge), with the clouds drifting inside it. Unlit, so the star's direction comes in as a parameter, as UE's
+// "Light Vector" does: the game sets LightVector (its star) and SunVector (the level's sun): xyz towards the light,
+// w its power. Galaxy.cpp's kAtmosphereShell must be this scale: the graph works out the ground from it.
+const ATMO_SHELL = 1.05;
+const ATMO_SUFFIX = "_Atmosphere";
+const hazeOf = (opt) => Math.max(0, +(opt || {}).atmosphere || 0) * Math.max(0, +((opt || {}).air ?? 1) || 0);
+const hasAtmosphere = (tex, opt) => hazeOf(opt) > 0 || !!(tex.Clouds && (opt || {}).clouds);
+
+// opt: { atmosphere (0..: how thick), air (x that: the planet's own air, 0 for an airless one), atmoHeight (0..1 of the shell), atmoColor [r,g,b] 0..1 linear,
+//        clouds (bool), cloudOpacity, cloudSpeed, cloudColor }
+function atmosphereText(name, tex, opt) {
+  const o = opt || {};
+  const nodes = [], links = [];
+  let last = 1;
+  nodes.push(`node 1 Output 2400.0 0.0`);
+  // a node with its inputs: a number becomes a Constant, [id, pin] or an id a link; returns the id
+  const add = (type, params, ...inputs) => {
+    const src = inputs.map((v) => (v && typeof v === "object" && "k" in v ? add("Constant", `R "${v.k}"`) : v));
+    const id = ++last;
+    nodes.push(`node ${id} ${type} ${(((id - 2) % 12) * 200 - 200).toFixed(1)} ${(Math.floor((id - 2) / 12) * 180 - 900).toFixed(1)}` + (params ? " " + params : ""));
+    src.forEach((v, pin) => { if (v != null) links.push(`link ${Array.isArray(v) ? v.join(" ") : v + " 0"} ${id} ${pin}`); });
+    return id;
+  };
+  const k = (v) => ({ k: (+v).toFixed(5) });
+  const mul = (a, b) => add("Multiply", "", a, b), plus = (a, b) => add("Add", "", a, b), minus = (a, b) => add("Subtract", "", a, b);
+  const sat = (a) => add("Saturate", "", a), sqrt = (a) => add("Power", "", a, k(0.5)), inv = (a) => add("OneMinus", "", a);
+  const smooth = (lo, hi, v) => add("SmoothStep", "", k(lo), k(hi), v);
+  const colour = (c) => add("Constant3Vector", `RGB "${c.map((v) => (+v).toFixed(4)).join(" ")}"`);
+
+  // The view ray through the shell (radius 1; the ground's is g): how far from the centre it passes, how much of it
+  // is in the air (it stops at the ground), and how thin the air is where it passes lowest.
+  const g = 1 / ATMO_SHELL, g2 = g * g, limb = Math.sqrt(1 - g2);
+  const N = add("PixelNormalWS"), V = add("CameraVector");
+  const mu = sat(add("Dot", "", N, V));
+  const b2 = inv(mul(mu, mu));                                             // the ray's closest distance, squared
+  const space = add("Step", "", k(g2), b2);                                // 1 where the ray misses the ground
+  const chord = minus(mul(mu, plus(k(1), space)), sqrt(add("Max", "", minus(k(g2), b2), k(0))));
+  const height = Math.min(1, Math.max(0.05, +(o.atmoHeight ?? 0.5)));
+  const low = mul(add("Max", "", minus(sqrt(b2), k(g)), k(0)), k(-2 / (height * (1 - g))));
+  const air = mul(add("Power", "", mul(chord, k(1 / limb)), k(1.6)), add("Power", "", k(Math.E), low));
+  const strength = add("ScalarParameter", `Name "HazeDensity" Default "${hazeOf(o).toFixed(3)}"`);
+  const haze = inv(add("Power", "", k(Math.E), mul(mul(air, strength), k(-1))));  // 1 - exp(-air)
+
+  // The lights: haze reddens at the terminator and carries on a little past it, and flares towards the light.
+  const ac = o.atmoColor || [0.45, 0.65, 1.0];
+  const day = colour(ac), dusk = colour([1.0, 0.42, 0.18].map((c, i) => c * 0.75 + ac[i] * 0.25));
+  const lights = [["LightVector", "0.55 0.25 0.8 5"], ["SunVector", "0 1 0 0"]].map(([n, d], i) => {
+    const L = add("VectorParameter", `Name "${n}" Default "${d}"`);
+    const power = mul([L, 4], add("Constant3Vector", `RGB "${i ? "0.3183 0.3024 0.2706" : "0.3183 0.2928 0.2546"}"`)); // light colour / pi
+    const ndl = add("Dot", "", N, [L, 0]), vdl = add("Dot", "", V, [L, 0]);
+    const phase = mul(plus(mul(vdl, vdl), k(1)), k(0.75));
+    const flare = plus(mul(add("Power", "", sat(mul(vdl, k(-1))), k(25)), k(4)), k(1));
+    const tint = add("Lerp", "", dusk, day, smooth(-0.05, 0.28, ndl));
+    return { haze: mul(mul(tint, power), mul(smooth(-0.22, 0.3, ndl), mul(phase, flare))), cloud: mul(power, sat(ndl)) };
+  });
+  const hazeLight = plus(lights[0].haze, lights[1].haze);
+  let light = mul(hazeLight, haze);
+
+  // The clouds, under the haze: they lie low, so they end just above the ground's edge, and turn round the planet.
+  if (tex.Clouds && o.clouds) {
+    const pan = add("Panner", `SpeedX "${(+o.cloudSpeed || 0).toFixed(5)}" SpeedY "0"`);
+    const map = add("TextureSample", `SamplerType "Linear" Texture "${tex.Clouds}"`, pan);
+    const amount = add("ScalarParameter", `Name "CloudOpacity" Default "${(+o.cloudOpacity >= 0 ? +o.cloudOpacity : 0.9).toFixed(3)}"`);
+    const low2 = inv(smooth(g2, g2 + (1 - g2) * 0.15, b2));
+    const cloud = mul(mul([map, 1], amount), low2);
+    const seen = mul(cloud, inv(haze));                                    // what the haze in front lets through
+    const lit = mul(colour(o.cloudColor || [0.88, 0.88, 0.88]), plus(lights[0].cloud, lights[1].cloud));
+    light = plus(light, mul(lit, seen));
+  }
+  // Additive, as M_Atmosphere is (the engine doesn't pass a graph's Opacity on to a Transparent material's blending)
+  links.push(`link ${light} 0 1 3`);                                       // Emissive
+  return MAT_HEADER(`Atmosphere of generated planet ${name}: haze` + (tex.Clouds && o.clouds ? " and drifting clouds" : "") +
+    `, for a sphere ${ATMO_SHELL} x the planet's.`, { blend: "Additive", unlit: true, color: "0 0 0" }) + nodes.concat(links).join("\n") + "\nendgraph\n";
 }
 
 // ---------- levels: the lighting the preview renders with ----------
@@ -335,7 +416,12 @@ function writeMaterial(dir, name, texRels, opt) {
   const existed = exists(abs);
   if (existed) backup(dir, abs);
   writeText(abs, materialText(name, texRels, opt));
-  return { rel, existed };
+  // its atmosphere beside it; one left from an earlier export of this name goes when this planet has none
+  const airRel = `${MAT_DIR}/${name}${ATMO_SUFFIX}.hbmat`, airAbs = absAsset(dir, airRel), air = hasAtmosphere(texRels, opt);
+  if (exists(airAbs)) backup(dir, airAbs);
+  if (air) writeText(airAbs, atmosphereText(name, texRels, opt));
+  else for (const f of [airAbs, airAbs + ".hbid"]) if (exists(f)) fs.unlinkSync(f);
+  return { rel, existed, atmosphere: air ? airRel : "" };
 }
 
 function setTypeMaterial(dir, typeRel, materialRel) {
@@ -460,5 +546,5 @@ function topLevelSpans(inner) {
 module.exports = {
   TYPES_DIR, THEMES_DIR, TEX_DIR, MAT_DIR, COLONY_DIR,
   resolveProject, guessProject, assetsOf, absAsset, toRel, info, readTypes, readThemes, readGenerated, terrainList,
-  safeName, materialText, readLevels, readStarLight, parseFlecsObject, writeMaterial, setTypeMaterial, createType, checkNewType, typeFileFor, setThemeWeights, splitData, backup, exists,
+  safeName, materialText, atmosphereText, hasAtmosphere, ATMO_SHELL, ATMO_SUFFIX, readLevels, readStarLight, parseFlecsObject, writeMaterial, setTypeMaterial, createType, checkNewType, typeFileFor, setThemeWeights, splitData, backup, exists,
 };

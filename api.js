@@ -126,7 +126,7 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
     const texRels = {};
     for (const [k, f] of Object.entries(r.files)) texRels[k] = `${texRel}/${f}`;
     const out = { name, ms: r.ms, textures: texRels, replaced, hasEmissive: r.hasEmissive, hasClouds: r.hasClouds };
-    if (req.makeMaterial !== false) out.material = hb.writeMaterial(dir, name, texRels, mat).rel;
+    if (req.makeMaterial !== false) { const m = hb.writeMaterial(dir, name, texRels, mat); out.material = m.rel; out.atmosphere = m.atmosphere; }
     if (t.mode === "assign" && t.type && out.material) out.type = hb.setTypeMaterial(dir, t.type, out.material);
     if (t.mode === "create" && out.material) out.type = hb.createType(dir, Object.assign({}, t, { material: out.material }));
     if (out.type && t.themes && t.themes.length) out.themes = hb.setThemeWeights(dir, out.type.rel, t.themes);
@@ -299,7 +299,8 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
       const tex = { basecolor: `${texRel}/${name}_basecolor.tga`, normal: `${texRel}/${name}_normal.tga`, ORM: `${texRel}/${name}_ORM.tga` };
       if (r.emissive) tex.Emissive = `${texRel}/${name}_Emissive.tga`;
       if (r.clouds) tex.Clouds = `${texRel}/${name}_Clouds.tga`;
-      return { text: hb.materialText(name, tex, r.material || {}), tex };
+      const opt = r.material || {};
+      return { text: hb.materialText(name, tex, opt), atmosphere: hb.hasAtmosphere(tex, opt) ? hb.atmosphereText(name, tex, opt) : "", shell: hb.ATMO_SHELL, tex };
     },
     "/api/hb/open": (r) => { const dir = project(); openPath(r.rel ? hb.absAsset(dir, r.rel) : dir); return {}; },
   };

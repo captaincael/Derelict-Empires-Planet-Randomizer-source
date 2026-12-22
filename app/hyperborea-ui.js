@@ -13,7 +13,7 @@ let openType = '';        // the type expanded in the left list
 const thumbs = new Map(); // folder -> data URL
 
 // ---------- material options ----------
-const MAT_DEFAULTS = {atmosphere: 0.6, atmoAuto: true, atmoColor: [0.45, 0.65, 1.0], fresnel: 5, glow: 1, clouds: true, cloudOpacity: 0.9, cloudSpeed: 0.002};
+const MAT_DEFAULTS = {atmosphere: 0.6, atmoAuto: true, atmoColor: [0.45, 0.65, 1.0], atmoHeight: 0.5, glow: 1, clouds: true, cloudOpacity: 0.9, cloudSpeed: 0.002};
 let MAT = Object.assign({}, MAT_DEFAULTS, JSON.parse(LS.get('hbMat') || '{}'));
 const saveMat = () => { LS.set('hbMat', JSON.stringify(MAT)); window.dispatchEvent(new Event('hbmat')); }; // the preview recompiles
 const lin2hex = c => '#' + c.map(v => Math.round(255 * Math.pow(Math.max(0, Math.min(1, v)), 1 / 2.2)).toString(16).padStart(2, '0')).join('');
@@ -60,14 +60,14 @@ function build() {
   </section>
   <section>
     <h2>Material</h2>
-    <div class="row"><label title="Atmosphere rim strength (0 = none, like the converted UE planets)">Atmosphere</label><input type="range" min="0" max="2" step="0.01" id="hbAtmo"><output id="hbAtmoV"></output></div>
-    <div class="row" style="grid-template-columns:96px 1fr auto"><label>Rim colour</label><input type="color" id="hbAtmoCol"><label class="chk" style="margin:0" title="Take the colour from the planet's palette, as the preview does"><input type="checkbox" id="hbAtmoAuto">auto</label></div>
-    <div class="row"><label title="Fresnel exponent: higher = thinner rim">Rim tightness</label><input type="range" min="1" max="50" step="0.5" id="hbFres"><output id="hbFresV"></output></div>
+    <div class="row"><label title="How thick the glowing haze round the planet is (0 = none). A planet from the Planet menu scales it by its Pressure: none on an airless one">Haze</label><input type="range" min="0" max="2" step="0.01" id="hbAtmo"><output id="hbAtmoV"></output></div>
+    <div class="row" style="grid-template-columns:96px 1fr auto"><label>Haze colour</label><input type="color" id="hbAtmoCol"><label class="chk" style="margin:0" title="Take the colour from the planet's palette, as the preview does"><input type="checkbox" id="hbAtmoAuto">auto</label></div>
+    <div class="row"><label title="How far the haze reaches above the ground">Haze height</label><input type="range" min="0.05" max="1" step="0.01" id="hbHaze"><output id="hbHazeV"></output></div>
     <div class="row" id="hbGlowRow"><label title="Emissive x EmissiveGlow (lava)">Emissive glow</label><input type="range" min="0" max="8" step="0.05" id="hbGlow"><output id="hbGlowV"></output></div>
-    <label class="chk" id="hbCloudsRow"><input type="checkbox" id="hbClouds"> Clouds in the material (drifting)</label>
+    <label class="chk" id="hbCloudsRow"><input type="checkbox" id="hbClouds"> Clouds in the atmosphere (turning round the planet)</label>
     <div class="row hbcl"><label>Cloud opacity</label><input type="range" min="0" max="1" step="0.01" id="hbClOp"><output id="hbClOpV"></output></div>
-    <div class="row hbcl"><label title="Panner speed, UV per second">Cloud drift</label><input type="range" min="-0.02" max="0.02" step="0.0005" id="hbClSp"><output id="hbClSpV"></output></div>
-    <div class="hint">The planet master's graph (basecolor, ORM, normal, atmosphere rim), plus emissive for lava and the cloud map if there is one. Parameters: AtmosphereInnerColor / AtmosphereOuterColor, EmissiveGlow, CloudOpacity.</div>
+    <div class="row hbcl"><label title="Turns round the planet per second">Cloud rotation</label><input type="range" min="-0.02" max="0.02" step="0.0005" id="hbClSp"><output id="hbClSpV"></output></div>
+    <div class="hint">Two materials: the ground (basecolor, ORM, normal, emissive for lava), and <b>&lt;Name&gt;_Atmosphere</b>, the haze with the clouds in it, which the game draws on a slightly larger sphere. With no haze and no clouds there is only the ground.</div>
   </section>
   <section>
     <h2>Planet type</h2>
@@ -108,7 +108,7 @@ function build() {
     inp.oninput = () => { MAT[key] = +inp.value; show(); saveMat(); };
   };
   slider('hbAtmo', 'atmosphere', v => v.toFixed(2));
-  slider('hbFres', 'fresnel', v => v.toFixed(1));
+  slider('hbHaze', 'atmoHeight', v => v.toFixed(2));
   slider('hbGlow', 'glow', v => v.toFixed(2));
   slider('hbClOp', 'cloudOpacity', v => v.toFixed(2));
   slider('hbClSp', 'cloudSpeed', v => v.toFixed(4));
@@ -146,8 +146,14 @@ function syncMat() {
   document.querySelectorAll('.hbcl').forEach(r => r.classList.toggle('hidden', !mi.hasClouds || !MAT.clouds));
   if (MAT.atmoAuto && window.getAtmoColor) $('hbAtmoCol').value = lin2hex(window.getAtmoColor());
 }
+// How much air the planet has for its haze: from the Planet menu's Pressure (Earth 1, Mars about a sixth, none on an
+// airless one); 1 for a document made without the Planet generator.
+function airOf() {
+  const d = window.LAYERS && window.LAYERS.doc, l = d && d.planets && d.layers.find(x => x.params && x.params.planet && d.planets[x.params.planet]);
+  return l ? +Math.min(1.6, Math.pow(Math.max(0, d.planets[l.params.planet].pressure ?? 1), 0.35)).toFixed(3) : 1;
+}
 function materialOptions() {
-  const o = Object.assign({}, MAT);
+  const o = Object.assign({}, MAT, {air: airOf()});
   if (o.atmoAuto && window.getAtmoColor) o.atmoColor = window.getAtmoColor();
   return o;
 }
@@ -239,7 +245,7 @@ function setMaterialOptions(m) {
   if (!m) return;
   MAT = Object.assign({}, MAT_DEFAULTS, m);
   saveMat();
-  for (const [id, k] of [['hbAtmo', 'atmosphere'], ['hbFres', 'fresnel'], ['hbGlow', 'glow'], ['hbClOp', 'cloudOpacity'], ['hbClSp', 'cloudSpeed']]) { $(id).value = MAT[k]; $(id).oninput(); }
+  for (const [id, k] of [['hbAtmo', 'atmosphere'], ['hbHaze', 'atmoHeight'], ['hbGlow', 'glow'], ['hbClOp', 'cloudOpacity'], ['hbClSp', 'cloudSpeed']]) { $(id).value = MAT[k]; $(id).oninput(); }
   $('hbAtmoAuto').checked = MAT.atmoAuto; $('hbAtmoCol').value = lin2hex(MAT.atmoColor); $('hbClouds').checked = MAT.clouds;
   syncMat();
 }
@@ -354,6 +360,7 @@ async function exportPlanet(name, opt = {}) {
       const r = await api('/api/hb/export', req);
       const bits = [`textures ${Object.keys(r.textures).length}`];
       if (r.material) bits.push(base(r.material));
+      if (r.atmosphere) bits.push(base(r.atmosphere));
       if (r.type) bits.push((type.mode === 'create' ? 'new type ' : 'type ') + base(r.type.rel));
       if (r.themes && r.themes.length) bits.push(r.themes.length + ' theme(s)');
       log(`✔ ${r.name}: ${bits.join(' · ')}  (${(r.ms / 1000).toFixed(1)} s)` + (r.replaced ? '\n  replaced an earlier export: restart the Hyperborea editor to see the new textures' : ''), 'ok');
@@ -390,7 +397,7 @@ window.HB = {
   init() { build(); $('hbName').value = $('name').value; refresh(); },
   shown() { $('hbName').value = $('name').value; syncMat(); whereHint(); },
   planetChanged() { if ($('hbGlowRow')) { syncMat(); $('hbTpl').textContent = window.getBiome() || 'custom'; if (document.activeElement !== $('hbName')) { $('hbName').value = $('name').value; whereHint(); } } },
-  exportPlanet, setMaterialOptions, materialOptions,
+  exportPlanet, setMaterialOptions, materialOptions, airOf,
   setMaterialOption: (k, v) => { MAT[k] = v; if (k === 'clouds') $('hbClouds').checked = !!v; saveMat(); syncMat(); }, openParamsText, refresh,
   _debug: {get info() { return INFO; }, typeRequest, materialOptions},
 };

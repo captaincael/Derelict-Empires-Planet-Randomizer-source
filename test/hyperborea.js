@@ -75,7 +75,7 @@ function parseMat(text) {
     const theme = info.themes.find((t) => t.name === "ThemeTest") || info.themes[0];
     const r1 = await api.call("/api/hb/export", {
       params: preset("Lava Ocean", 4242), biome: "Lava Ocean", name: "Test Lava", width: 1024,
-      material: { atmosphere: 0.5, atmoColor: [1, 0.4, 0.1], fresnel: 4, glow: 2, clouds: true },
+      material: { atmosphere: 0.5, atmoColor: [1, 0.4, 0.1], atmoHeight: 0.4, glow: 2, clouds: true },
       type: { mode: "create", name: "Molten World", describe: "Seas of fire.", template: `${hb.TYPES_DIR}/Volcanic_Type.hbdata`, scaleMin: 0.8, scaleMax: 1.5, hazard: 140, canBeMoon: false, themes: [{ theme: theme.rel, weight: 0.75 }] },
     });
     assert.strictEqual(r1.name, "Test_Lava");
@@ -93,6 +93,11 @@ function parseMat(text) {
     assert.deepStrictEqual(intoOut, [0, 1, 2, 3, 6], "Base, Metallic, Roughness, Emissive, Normal wired");
     const glow = [...mat.nodes.values()].find((x) => x.params.Name === "EmissiveGlow");
     assert.strictEqual(+glow.params.Default, 2);
+    // its atmosphere: haze, no clouds (a lava planet has none)
+    assert.strictEqual(r1.atmosphere, r1.material.replace(".hbmat", "_Atmosphere.hbmat"));
+    const air = parseMat(fs.readFileSync(path.join(A, r1.atmosphere), "utf8"));
+    assert.ok(![...air.nodes.values()].some((x) => x.type === "TextureSample") && [...air.nodes.values()].some((x) => x.params.Name === "LightVector"));
+    assert.ok(!(await api.call("/api/hb/info")).materials.some((m) => m.rel === r1.atmosphere), "the atmosphere isn't offered as a planet's material");
     // the new type
     const typeAbs = path.join(A, r1.type.rel);
     const td = hb.splitData(fs.readFileSync(typeAbs, "utf8"));
@@ -128,7 +133,14 @@ function parseMat(text) {
     const t2 = [...m2.nodes.values()];
     assert.ok(!t2.some((x) => x.params.Name === "EmissiveGlow"));
     assert.ok(t2.some((x) => x.type === "Panner" && +x.params.SpeedX === 0.003) && t2.some((x) => x.params.Name === "CloudOpacity"));
-    ok("re-export: stale maps removed, material follows (clouds drift, no emissive)");
+    const air2 = [...parseMat(fs.readFileSync(path.join(A, r2.atmosphere), "utf8")).nodes.values()];
+    const pan = (l) => l.find((x) => x.type === "Panner").params.SpeedX;
+    assert.strictEqual(pan(air2), pan(t2), "the clouds and their shade drift together");
+    // no haze, no clouds: the atmosphere left from the last export goes
+    fs.writeFileSync(path.join(A, r2.atmosphere + ".hbid"), "id 2\n");
+    const r2b = await api.call("/api/hb/export", { params: preset("Terrain", 5), name: "Test Lava", width: 1024, overwrite: true, material: { atmosphere: 0, clouds: false } });
+    assert.ok(!r2b.atmosphere && !fs.existsSync(path.join(A, r2.atmosphere)) && !fs.existsSync(path.join(A, r2.atmosphere + ".hbid")));
+    ok("re-export: stale maps and atmosphere removed, materials follow (clouds drift, no emissive)");
 
     // 4) give an existing type the material; set its theme weight; take it out again
     const r3 = await api.call("/api/hb/export", { params: preset("Desert", 8), name: "Dune", width: 1024,

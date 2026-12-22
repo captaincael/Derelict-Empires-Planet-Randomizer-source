@@ -20,6 +20,26 @@ for (const em of [false, true]) for (const cl of [false, true]) {
 }
 checks++;
 
+// the atmosphere: haze alone, clouds alone, both; none for a planet with neither
+for (const [atmosphere, cl] of [[0.6, false], [0, true], [0.6, true]]) {
+  const t = Object.assign({}, tex, cl ? { Clouds: "T/X/X_Clouds.tga" } : {}), opt = { atmosphere, clouds: true };
+  assert(hb.hasAtmosphere(t, opt));
+  const m = E.parseHbmat(hb.atmosphereText("X", t, opt)), a = E.compileGraph(m);
+  assert(a.ok, a.error);
+  assert(m.unlit && m.blend === "Additive");
+  assert.strictEqual(/hbSampC/.test(a.body), cl);
+  assert(/hbLightVector/.test(a.body) && /hbSunVector/.test(a.body));
+  // the engine keeps 12 parameter numbers a material, a vector taking 4
+  const n = m.graph.nodes.reduce((s, x) => s + (x.type === "VectorParameter" ? 4 : x.type === "ScalarParameter" ? 1 : 0), 0);
+  assert(n <= 12, n + " parameter numbers");
+  const ground = E.compileGraph(E.parseHbmat(hb.materialText("X", t, opt)));
+  assert(E.fragmentShader(ground, a, hb.ATMO_SHELL).includes("vec3 atmosphere("));
+  assert(hb.materialText("X", t, opt).includes("X_Atmosphere.hbmat"), "the ground names its atmosphere (packaging keeps named files)");
+}
+assert(!hb.hasAtmosphere(tex, { atmosphere: 0, clouds: true }) && !hb.hasAtmosphere(Object.assign({ Clouds: "c" }, tex), { atmosphere: 0, clouds: false }));
+assert(!hb.hasAtmosphere(tex, { atmosphere: 0.6, air: 0 }), "no haze without air");
+checks++;
+
 // the compiler's rules: casts, loops, missing inputs
 const g = (nodes, links) => ({ color: [1, 1, 1], emissive: [0, 0, 0], opacity: 1, roughness: 0.5, metalness: 0, graph: { nodes, links } });
 let c = E.compileGraph(g([{ id: 1, type: "Output", params: {} }, { id: 2, type: "Constant", params: { R: "0.25" } }], [{ fromNode: 2, fromPin: 0, toNode: 1, toPin: 0 }]));

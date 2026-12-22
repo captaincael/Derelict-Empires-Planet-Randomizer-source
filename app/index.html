@@ -205,7 +205,7 @@ button.mini.on{border-color:var(--accent);color:var(--accent)}
     <div id="pv"></div>
     <label class="chk"><input type="checkbox" id="pvSun" checked> Level sun (the level's Environment light)</label>
     <div class="hint" id="pvLight"></div>
-    <div class="hint">The planet as the engine draws it in a galaxy level: its exported .hbmat compiled like the engine's material graphs (rim, lava glow, clouds: the Hyperborea tab's Material settings), Ogre-Next PBS lighting, the star's point light and the level sun, the Space sky, then the level's exposure and ACES. Drag to look around; the lights stay put. Not shown: bloom, ambient occlusion.</div>
+    <div class="hint">The planet as the engine draws it in a galaxy level: its exported .hbmat compiled like the engine's material graphs (lava glow, and the haze and clouds on their own shell: the Hyperborea tab's Material settings), Ogre-Next PBS lighting, the star's point light and the level sun, the Space sky, then the level's exposure and ACES. Drag to look around; the lights stay put. Not shown: bloom, ambient occlusion.</div>
     <div class="hint err" id="pvErr"></div>
   </section>
   <section>
@@ -285,11 +285,12 @@ window.getMapsInfo = () => ({hasEmissive: !!hasEm, hasClouds: !!hasCl});
 window.getOutDir = () => $('outDir').value; window.getName = () => $('name').value;
 window.getBiome = () => LAYERS.template();
 window.getRegions = W => LAYERS.regions(W);
-let hasEm = 0, hasCl = 0, atmoCol = [0.45, 0.65, 1.0];
+let hasEm = 0, hasCl = 0, atmoCol = [0.45, 0.65, 1.0], air = 1;
 
 // after the composite settles (layers-ui.js analyse)
 window.planetAnalysed = info => {
-  const changed = !!info.hasEmissive !== !!hasEm || !!info.hasClouds !== !!hasCl || info.atmo.some((v, i) => Math.abs(v - atmoCol[i]) > 0.01);
+  const changed = !!info.hasEmissive !== !!hasEm || !!info.hasClouds !== !!hasCl || info.atmo.some((v, i) => Math.abs(v - atmoCol[i]) > 0.01) || (window.HB && HB.airOf() !== air);
+  if (window.HB) air = HB.airOf();
   hasEm = info.hasEmissive ? 1 : 0; hasCl = info.hasClouds ? 1 : 0; atmoCol = info.atmo;
   $('tBase').src = info.thumbs.base; $('tNormal').src = info.thumbs.normal; $('tOrm').src = info.thumbs.orm; $('tEm').src = info.thumbs.emissive; $('tCl').src = info.thumbs.clouds;
   document.querySelector('.thumb[data-map=clouds]').classList.toggle('off', !hasCl);
@@ -376,11 +377,13 @@ async function refreshMaterial() {
   try {
     const opt = window.HB && HB.materialOptions ? HB.materialOptions() : {};
     matProv = !!(window.PROV && PROV.active);
-    if (matProv) opt.clouds = false; // provinces: the ground, without clouds
+    if (matProv) { opt.clouds = false; opt.atmosphere = 0; } // provinces: the ground, without clouds or haze
     const r = await api('/api/hb/materialText', {name: $('name').value, emissive: !!hasEm, clouds: !!hasCl, material: opt});
     const c = EngineRender.compileGraph(EngineRender.parseHbmat(r.text));
     if (!c.ok) throw new Error('the material graph: ' + c.error);
-    buildProgram(EngineRender.fragmentShader(c));
+    const air = r.atmosphere ? EngineRender.compileGraph(EngineRender.parseHbmat(r.atmosphere)) : null;
+    if (air && !air.ok) throw new Error('the atmosphere graph: ' + air.error);
+    buildProgram(EngineRender.fragmentShader(c, air, r.shell));
     matSummary = r.text;
     $('pvErr').textContent = '';
   } catch (e) { $('pvErr').textContent = 'Preview: ' + e.message; console.error(e); }
@@ -559,6 +562,7 @@ function frame(t) {
     gl.uniform3f(U('Cstar'), S.color[0] * k, S.color[1] * k, S.color[2] * k);
     gl.uniform3fv(U('Lsun'), LT.sunTo);
     gl.uniform3fv(U('Csun'), $('pvSun').checked ? LT.sun : [0, 0, 0]);
+    gl.uniform1f(U('starP'), k); gl.uniform1f(U('sunP'), $('pvSun').checked ? Math.max(...LT.sun) : 0);
     gl.uniform3fv(U('ambUp'), LT.ambUp); gl.uniform3fv(U('ambLo'), LT.ambLo); gl.uniform3fv(U('ambDir'), LT.ambDir);
     gl.uniform1f(U('ev'), LT.ev); gl.uniform1f(U('satur'), LT.sat); gl.uniform1f(U('contr'), LT.con); gl.uniform1f(U('toneMap'), LT.tone);
     gl.uniform3fv(U('tint'), LT.tint); gl.uniform1f(U('skyK'), LT.sky);

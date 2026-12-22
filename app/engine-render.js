@@ -181,7 +181,8 @@ function compileGraph(mat) {
     } else if (t === 'TextureParameter') sampleOutputs(n, P('Texture') || 'runtime/White', P('SamplerType') || 'Color');
     else if (t === 'ScalarParameter') set(id, 0, {expr: lit(num(P('Default'), 0)), n: 1});
     else if (t === 'VectorParameter') {
-      const e = `vec4( ${nums(P('Default') || '1 1 1 1', 4, 1).map(lit).join(', ')} )`;
+      // the atmosphere's lights are the game's to set (Galaxy.cpp): here, the preview's
+      const e = P('Name') === 'LightVector' || P('Name') === 'SunVector' ? 'hb' + P('Name') : `vec4( ${nums(P('Default') || '1 1 1 1', 4, 1).map(lit).join(', ')} )`;
       set(id, 0, {expr: e + '.xyz', n: 3}); set(id, 1, {expr: e + '.x', n: 1}); set(id, 2, {expr: e + '.y', n: 1});
       set(id, 3, {expr: e + '.z', n: 1}); set(id, 4, {expr: e + '.w', n: 1}); set(id, 5, {expr: e, n: 4});
     } else if (t === 'CollectionParameter') set(id, 0, {expr: '0.0', n: 1}); // set by game code at run time: 0 here
@@ -348,7 +349,8 @@ vec3 spaceStars( vec3 V, float pixel, float t ) {
   return c + vec3( 0.55, 0.62, 0.8 ) * band * 0.012; }
 `;
 
-function fragmentShader(c) {
+// c: the ground's compiled graph; air: the atmosphere shell's (or null), on a sphere `shell` x the planet's
+function fragmentShader(c, air, shell) {
   return `#version 300 es
 precision highp float;
 in vec2 v; out vec4 o;
@@ -359,6 +361,7 @@ uniform float ev, satur, contr, toneMap, skyK;
 uniform vec3 tint;
 uniform sampler2D tB, tN, tO, tE, tC, tP;
 uniform float provOp, hasE, hasC;
+uniform float starP, sunP;                     // the lights' powers, for the atmosphere
 const float PI = 3.141592654;
 mat3 rotY( float a ) { float c = cos( a ), s = sin( a ); return mat3( c, 0., -s, 0., 1., 0., s, 0., c ); }
 mat3 rotX( float a ) { float c = cos( a ), s = sin( a ); return mat3( 1., 0., 0., 0., c, s, 0., -s, c ); }
@@ -432,6 +435,21 @@ ${c.unlit ? '  return hbBase + hbEmissive;' : `
   return col + hbEmissive;`}
 }
 
+${air ? `// the atmosphere: an unlit additive shell; r2 < 1 on it
+vec3 atmosphere( vec2 uv, mat3 Rc ) {
+  float r2 = min( dot( uv, uv ), 0.99999 );
+  vec3 n = vec3( uv, sqrt( 1.0 - r2 ) ), p = n * ( rotX( pitch ) * rotY( camYaw + spinYaw ) );
+  float lon = atan( p.z, p.x ); if( lon < 0.0 ) lon += 2.0 * PI;
+  vec2 hbUV0 = vec2( lon / ( 2.0 * PI ), 0.5 - asin( clamp( p.y, -1., 1. ) ) / PI );
+  gDX = dFdx( hbUV0 ); gDY = dFdy( hbUV0 ); gDX.x -= round( gDX.x ); gDY.x -= round( gDY.x );
+  mat3 Rt = transpose( Rc ); float hbTimeS = timeS;
+  vec3 hbNormalWS = normalize( Rt * n ), hbWorldPos = Rt * n, hbCameraVector = Rt * vec3( 0.0, 0.0, 1.0 );
+  vec4 hbLightVector = vec4( Lstar, starP ), hbSunVector = vec4( Lsun, sunP );
+  vec3 hbBase, hbEmissive, hbTS = vec3( 0.0, 0.0, 1.0 ); float hbMetal, hbRough, hbOpacity, hbMask;
+${air.body}
+  return hbBase + hbEmissive;
+}` : ''}
+
 void main() {
   vec2 uv = v * vec2( res.x / res.y, 1.0 ) / zoom;
   mat3 Rc = rotX( pitch ) * rotY( camYaw );                  // world -> view
@@ -441,6 +459,8 @@ void main() {
   float r = length( uv ), fw = max( fwidth( r ), 1e-5 );
   float cover = 1.0 - smoothstep( 1.0 - fw, 1.0 + fw * 0.5, r );
   if( cover > 0.0 ) col = mix( col, planet( r > 0.99999 ? uv / r * 0.99999 : uv, Rc ), cover );
+${air ? `  vec2 ua = uv / ${lit(shell)};
+  if( dot( ua, ua ) < 1.0 ) col += atmosphere( ua, Rc );` : ''}
   // PostProcess.cpp kToneMapPs (no bloom, no AO)
   col = max( col * exp2( ev ), 0.0 );
   float l = dot( col, vec3( 0.2126, 0.7152, 0.0722 ) );

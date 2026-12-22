@@ -127,7 +127,7 @@ Any point on the sphere falls exactly in one lattice triangle, whose weights int
 ## The 3D preview: the Hyperborea engine's render
 The 3D view draws the planet as the engine does in a galaxy level. `app/engine-render.js` ports each part from the engine's source.
 
-- **Material:** the `.hbmat` that Export to Hyperborea would write, with the rim, lava glow and clouds set on the Hyperborea tab. It is compiled to GLSL like `MaterialGraph.cpp` compiles graphs to HLSL, with the same helper functions.
+- **Material:** the `.hbmat` that Export to Hyperborea would write, with the lava glow set on the Hyperborea tab, and its `_Atmosphere.hbmat` (haze and clouds) on a shell round it. Each is compiled to GLSL like `MaterialGraph.cpp` compiles graphs to HLSL, with the same helper functions.
 - **Lighting:** Ogre-Next 3.0 PBS with the Default BRDF (GGX, height-correlated Smith, normalised Disney diffuse). Normal maps go in the PBS normal slot (DirectX), and emissive is added after lighting.
 - **Lights:** the star's point light (read from `Galaxy.cpp`: now power 3.5, colour 1 0.92 0.8). Its strength depends on where the planet sits in the orbit bounds (Ogre's radius attenuation). The level's Environment sun is on top of that.
 - **Ambient:** the Space sky's ambient (the Milky Way, nearly black), or the hemisphere ambient for levels without a Sky.
@@ -142,7 +142,8 @@ Not shown: bloom (0 in the galaxy levels), screen-space AO and shadows.
 Every export writes these files into the project (`Content/assets/...`):
 
 - `Textures/Planet_Textures/Generated/<Name>/`: `_basecolor`, `_normal` (DirectX), `_ORM`, plus `_Emissive` for lava and `_Clouds` for clouds. All are 24-bit TGA. There is also `<Name>.dplanet`, the layer document, which also records the template and the material options.
-- `ue/Material/Planet_Material/Generated/<Name>.hbmat`: the planet master's graph (basecolor, ORM.G roughness, ORM.B metallic, normal, AtmosphereInner/OuterColor rim). It also adds Emissive × `EmissiveGlow` for lava, and the cloud map lerped over the ground through a Panner (`CloudOpacity`).
+- `ue/Material/Planet_Material/Generated/<Name>.hbmat`: the ground: the planet master's graph (basecolor, ORM.G roughness, ORM.B metallic, normal). It also adds Emissive × `EmissiveGlow` for lava, and goes dark where the clouds cover it.
+- `ue/Material/Planet_Material/Generated/<Name>_Atmosphere.hbmat`, if the planet has haze or clouds: both on one shell, after `M_Atmosphere` in UE's Space_Scene. The haze is as thick as the air the view ray passes through, so it glows at the limb and fades to nothing above it; it reddens at the terminator. A generated planet's Pressure scales it, so an airless one has none. The clouds, if any, turn round the planet inside it (`CloudOpacity`, a Panner). It is unlit and additive, so the game sets `LightVector` (the star) and `SunVector` (the level's sun). The game draws it on a second sphere, 1.05 × the planet (`ATMO_SHELL` here, `kAtmosphereShell` in `Galaxy.cpp`: keep them the same). Planets exported before this have no such file and look as they did.
 
 Optionally, the planet type step can do one of these:
 - **Give an existing type this material:** only the type's `Material` line changes (`DE::PlanetType`; files still in the old UE format are listed but not written).

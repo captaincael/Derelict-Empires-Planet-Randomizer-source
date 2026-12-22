@@ -142,6 +142,7 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     await shot("06-mars");
     for (const [n, f] of [["Ocean world", "07-ocean"], ["Desert", "08-desert"], ["Snowball", "09-snowball"], ["Lava world", "10-lava"], ["Airless moon", "11-moon"], ["Jungle", "12-jungle"], ["Alien (violet)", "13-alien"]]) {
       await page.selectOption("#pmPresetSel", n); await page.click("#pmApply"); await settle(); await shot(f);
+      if (n === "Airless moon") check((await page.evaluate(() => window.HB.materialOptions().air)) === 0, "an airless moon has no haze");
     }
     s = await stats();
     await page.click("#pmRandom"); await settle();
