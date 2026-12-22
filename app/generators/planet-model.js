@@ -222,6 +222,31 @@ function curves(p) {
 }
 
 // the cover table as arrays the GPU takes (16 x 16 RGBA): [trees, wetland, grass, bare], [snow, ndvi, -, -], [mean colour]; class colours by T (16 x 5)
+// Earth's land rainfall by climate (WorldClim precipitation, scripts/planetdata/precipitation.py): mm a year at a mean
+// annual temperature T (C) and relative humidity rh, bilinear in the table (the cover table's axes); null without it
+function rainAt(T, rh) {
+  const R = E && E.climate.rain;
+  if (!R) return null;
+  const NT = R.t[2], NH = R.h[2], tb = R.table;
+  const x = Math.min(NH - 1, Math.max(0, (rh - R.h[0]) / (R.h[1] - R.h[0]) * NH - 0.5)), y = Math.min(NT - 1, Math.max(0, (T - R.t[0]) / (R.t[1] - R.t[0]) * NT - 0.5));
+  const x0 = Math.min(Math.floor(x), NH - 2), y0 = Math.min(Math.floor(y), NT - 2), fx = x - x0, fy = y - y0;
+  return (tb[y0 * NH + x0] * (1 - fx) + tb[y0 * NH + x0 + 1] * fx) * (1 - fy) + (tb[(y0 + 1) * NH + x0] * (1 - fx) + tb[(y0 + 1) * NH + x0 + 1] * fx) * fy;
+}
+// the same table as a texture (x = humidity, y = temperature, mm in .r), for the Rainfall view
+function rainTable() {
+  const R = E && E.climate.rain;
+  if (!R) return null;
+  const NT = R.t[2], NH = R.h[2], d = new Float32Array(NT * NH * 4);
+  for (let i = 0; i < NT * NH; i++) d[i * 4] = R.table[i];
+  return {data: d, NT, NH, t: R.t, h: R.h, earthMean: R.landMeanNoAntarctica};
+}
+// how much of it falls as water that runs off: a liquid world all of it; an ice world (frozen seas) little; no fluid,
+// lava or no air, none
+function rainShare(P) {
+  const air = Math.min(1, Math.max(0, (P.pressure ?? 1) / 0.05));
+  return air * ({liquid: 1, ice: 0.25}[P.fluid] ?? 0);
+}
+
 function coverTables() {
   if (!E) return null;
   const c = E.cover, NT = c.t[2], NH = c.h[2];
@@ -242,6 +267,6 @@ function coverTables() {
   return {F, G, M, K, K2, NT, NH, t: c.t, h: c.h};
 }
 
-window.PLANET_MODEL = {defaults, civDefaults, CIV_PRESETS, CIV_KEYS, civPreset, PRESETS, PRESET_NAMES, fromPreset, randomize, curves, coverTables, cellsOf, earthLat, globalT, contrast, insolation, profile, earthFit, COLOUR_ONLY,
+window.PLANET_MODEL = {defaults, civDefaults, CIV_PRESETS, CIV_KEYS, civPreset, PRESETS, PRESET_NAMES, fromPreset, randomize, curves, coverTables, rainAt, rainTable, rainShare, cellsOf, earthLat, globalT, contrast, insolation, profile, earthFit, COLOUR_ONLY,
   gradients: {ROCK, BASIN, WATER, ICEW, LAVA}, hasPriors: !!E};
 })();

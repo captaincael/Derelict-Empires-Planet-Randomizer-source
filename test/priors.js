@@ -28,6 +28,16 @@ check(V.frac.every((v) => v >= 0 && v <= 1) && V.rgb.every((v) => v >= 0 && v <=
 let sumOk = true; for (let i = 0; i < n; i++) { const s = V.frac.slice(i * 5, i * 5 + 5).reduce((a, b) => a + b, 0); if (Math.abs(s - 1) > 0.05) sumOk = false; }
 check(sumOk, "each climate's shares sum to 1");
 check(V.samples > 20000, V.samples + " TerraMesh patches behind it");
+// rainfall (precipitation.py): Earth's land mean, a table on the cover's axes, wet where it's warm and humid
+const Rn = C.rain;
+check(Rn && Rn.table.length === Rn.t[2] * Rn.h[2] && Rn.table.every((v) => v > 0 && v < 12000), "the rainfall table: " + (Rn ? Rn.table.length : 0) + " climates, in mm a year");
+check(Rn.landMeanNoAntarctica > 700 && Rn.landMeanNoAntarctica < 900, `Earth's land rainfall: ${Rn.landMeanNoAntarctica} mm a year (outside Antarctica)`);
+const rAt = (t, h) => Rn.table[Math.min(Rn.t[2] - 1, Math.floor((t - Rn.t[0]) / (Rn.t[1] - Rn.t[0]) * Rn.t[2])) * Rn.h[2] + Math.min(Rn.h[2] - 1, Math.floor((h - Rn.h[0]) / (Rn.h[1] - Rn.h[0]) * Rn.h[2]))];
+check(rAt(26, 0.85) > 1500 && rAt(26, 0.3) < 300, `warm and humid is wet (${rAt(26, 0.85)} mm), warm and dry is desert (${rAt(26, 0.3)} mm)`);
+check(rAt(-15, 0.75) < 400, `cold is dry (${rAt(-15, 0.75)} mm)`);
+const zr = (lat) => Rn.zonal[Rn.lat.findIndex((v) => Math.abs(v - lat) < 0.6)];
+check(zr(1) > 1500 && zr(21) < 700 && zr(-29) < 700, `the wet equator (${zr(1)} mm), dry subtropics (${zr(21)}, ${zr(-29)} mm)`);
+check(Rn.r2log > 0.5, "the table explains Earth's own rainfall (log R² " + Rn.r2log + ")");
 const cell = (T, h) => { const ti = Math.min(V.t[2] - 1, Math.floor((T - V.t[0]) / (V.t[1] - V.t[0]) * V.t[2])), hi = Math.min(V.h[2] - 1, Math.floor((h - V.h[0]) / (V.h[1] - V.h[0]) * V.h[2])); return V.frac.slice((ti * V.h[2] + hi) * 5, (ti * V.h[2] + hi) * 5 + 5); };
 check(cell(25, 0.85)[0] > 0.5, "warm and wet is forest: " + cell(25, 0.85).map((v) => v.toFixed(2)));
 check(cell(27, 0.25)[3] > 0.3, "hot and dry is bare: " + cell(27, 0.25).map((v) => v.toFixed(2)));

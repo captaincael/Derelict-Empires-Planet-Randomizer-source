@@ -92,7 +92,7 @@ Any point on the sphere falls exactly in one lattice triangle, whose weights int
 - **Fill:** Priority-Flood with ε (Barnes, Lehman & Mulla 2014). Depressions fill to their spill height as lakes, and every cell gets a way down to the sea.
 - **Receivers:** each cell drains to its steepest neighbour.
 - **Flow:** a stack ordered from the outlets upstream (Braun & Willett 2013) adds up each cell's area × rain.
-`PLANET_GPU.drainage(composer, doc, planetId)` runs it on the planet's cells, with the sea as the outlet (on a dry world, the basins below the datum). Rain is even for now. It takes about 60 ms at n = 128 and is cached with the cells. On the Earth-like preset every land cell reaches the sea, lakes cover about 9% of the land (filled depressions in uneroded terrain; erosion and a water balance will shrink them), and the biggest basin drains about 5% of the land (the Amazon: 4.7% of Earth's).
+`PLANET_GPU.drainage(composer, doc, planetId)` runs it on the planet's cells, with the sea as the outlet (on a dry world, the basins below the datum). Each cell's water is its area × its rainfall. It takes about 60 ms at n = 128 and is cached with the cells. On the Earth-like preset every land cell reaches the sea, lakes cover about 9% of the land (filled depressions in uneroded terrain; erosion and a water balance will shrink them), and the biggest basin drains about 5% of the land (the Amazon: 4.7% of Earth's).
 **Erosion** (`app/erosion.js`; the **Erosion** setting in the Relief tab, 0 by default, so older planets look as they did): stream-power incision, solved implicitly down each drainage path (Braun & Willett 2013), for 16 rounds, draining the land again each round.
 - The sea's level is the base level, so the coastline stays.
 - Lakes aren't cut, but their rims are, so lakes drain.
@@ -102,7 +102,13 @@ Any point on the sphere falls exactly in one lattice triangle, whose weights int
 - At 0.5 on the Earth-like preset, lakes fall from 9% of the land to 2% (Earth's: about 2%).
 - It is drawn smoothly (`icoSmooth` in `icogrid.js`): each cell's change is carried along its own gradient (least squares over its neighbours) to the pixel, and the three corners' estimates are blended by their squared weights. The slope jump at the cell triangles' edges is about 1% of a straight-line blend's, so the normal map shows no facets at export sizes.
 - Known limit: valleys turn in 60° steps, because water moves from cell to neighbouring cell.
-**Rivers** in the Planet menu's view list shows it: land in grey by height, channels where more than about 30 cells drain through, and lakes in pale blue.
+**Rainfall:** each place gets Earth's land rainfall for its climate: WorldClim's median annual precipitation at its mean temperature (lapsed to its height) and relative humidity (`climate.rain` in the priors, from `scripts/planetdata/precipitation.py`).
+- Only liquid water runs off: an ice world gets a quarter, and a dry, lava or airless world gets none (no rivers, no fluvial erosion).
+- Drainage and erosion weigh water by it, as a share of Earth's land mean (802 mm), so wet regions carry the big rivers and deserts have few.
+- On the Earth-like preset the land averages about 700 mm: about 1500 mm within 10° of the equator, 490 mm in the subtropics, 410 mm near the poles.
+- The climate it comes from is worked out before erosion (erosion needs the rain; it moves no coast), and the elevation is drawn again with the erosion.
+- The **Rainfall** view shows it (desert tan under 250 mm, green from about 500, blue-green over 2000), and the menu's numbers give the land's mean.
+**Rivers** in the Planet menu's view list shows the drainage: land in grey by height, channels where more than about 30 cells drain through, and lakes in pale blue.
 
 ## What's the same
 - **Export, Send to UE5, Batch:** they work as before. Batch now uses new seeds, or a random template, for each planet.
@@ -163,7 +169,7 @@ node test/topobathy.js [dir]  # the planet's elevation: land share, dry worlds, 
 node test/priors.js      # (in npm test) the Earth priors and the climate curves
 node test/icogrid.js     # (in npm test) the icosahedral grid: cells, neighbours, areas, placing points, sampling
 node test/icogrid-gpu.js # the grid's GLSL against the JS, in a hidden Electron window
-node test/cells.js [dir] # the planet's elevation on the grid (agrees with the map, shares, cache, seed, land guide), its drainage, the Rivers view, erosion (worker, shares kept, exports, 0 = unchanged)
+node test/cells.js [dir] # the planet's elevation on the grid (agrees with the map, shares, cache, seed, land guide), its drainage, rainfall, the Rivers and Rainfall views, erosion (worker, shares kept, exports, 0 = unchanged)
 node test/drainage.js    # (in npm test) drainage: every cell reaches an outlet, lakes fill to their spill height, water is kept
 node test/erosion.js     # (in npm test) erosion: valleys, lakes drain, coast and height distribution kept, coarse and fine grids alike
 node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer): layers, painting, masks, undo, save/open, exports; scratch project + profile

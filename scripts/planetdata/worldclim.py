@@ -4,8 +4,8 @@ The grids are kept for the TerraMesh join (out/climate_annual.npz). The statisti
 (out/climate_stats.json):
   - mean annual temperature of land by latitude, and by distance inland
   - seasonal range (warmest - coldest month) by latitude and distance inland
-  - relative humidity (vapour pressure / saturation) by latitude and distance inland: WorldClim has no precipitation
-    here, so humidity is the moisture the generator models
+  - relative humidity (vapour pressure / saturation) by latitude and distance inland (rainfall: precipitation.py,
+    from the separate prec download; humidity is the moisture the generator models)
   - solar radiation and wind by latitude
 """
 import os, numpy as np

@@ -13,7 +13,8 @@ The data lives outside the tool, in `PLANET_DATA` (default `C:/Users/caele/Derel
 
 | Folder | What | Used for |
 |---|---|---|
-| `Climate/wc2.1_5m_<var>/` | WorldClim 2.1, 5 arc-minute, monthly `tmax`, `tmin`, `vapr`, `srad`, `wind` (GeoTIFF) | Temperature by latitude and distance inland, seasonal range, relative humidity (vapr / saturation; there is no precipitation), the lapse rate |
+| `Climate/wc2.1_5m_<var>/` | WorldClim 2.1, 5 arc-minute, monthly `tmax`, `tmin`, `vapr`, `srad`, `wind` (GeoTIFF) | Temperature by latitude and distance inland, seasonal range, relative humidity (vapr / saturation), the lapse rate |
+| `Climate/wc2.1_5m_prec/` | WorldClim 2.1, 5 arc-minute, monthly precipitation (`wc2.1_5m_prec.zip` from geodata.ucdavis.edu, WorldClim 2.1 base). No data is −32768, not −3.4e38 as in the other variables | Rainfall by climate (`precipitation.py`) |
 | `GEBCO/elevation/` | GEBCO 2026, 15 arc-second, netCDF3 (read with `scipy.io.netcdf_file`, not h5py) | Hypsometry, the relief's spectral slope, the continental shelf's profile, the detail patches |
 | `TerraMesh/val/` | TerraMesh val split, 81 tar shards of blosc zarr v2 (LULC, NDVI, DEM, S2L2A) | Which land cover goes with which climate, and what colour it is |
 | `mountain/GMBA_Inventory_v2.0_standard_basic (1)/` | GMBA Mountain Inventory v2.0, standard basic: 6,717 range outlines, each with its area and lowest and highest elevation (shapefile) | Where mountains are and how high: the mountain share of land, the world's land hypsometry, the ranges' sizes and shapes |
@@ -32,6 +33,7 @@ You need Python 3 with numpy, scipy, h5py, numcodecs, pyshp and Pillow. Run the 
 python worldclim.py           # -> out/climate_annual.npz (grids), out/climate_stats.json
 python gebco.py               # -> out/gebco_stats.json, app/data/earth-detail.png
 python mountains.py           # -> out/mountain_stats.json (after worldclim.py)
+python precipitation.py       # -> out/precip_stats.json, merged into app/data/earth-priors.js as climate.rain (after worldclim.py)
 python terramesh.py [workers] [first] [last]   # -> out/terramesh_samples.npz (the slow one; workers default to 12)
 python build_priors.py        # -> app/data/earth-priors.js, out/cover_rgb.png (the cover table as an image, to look at)
 ```
@@ -49,6 +51,8 @@ python build_priors.py        # -> app/data/earth-priors.js, out/cover_rgb.png (
   - Temperature against distance inland.
   - The spread of land humidity in each 5° band (`rhQ`, 21 quantiles). The generator gives each planet Earth's spread around its own median.
   - The lapse rate: −4.07 °C/km, fitted from TerraMesh's DEM against WorldClim.
+  - Rainfall (`rain`, from `precipitation.py`): the land's median annual rainfall on the cover table's 16 × 16 temperature × humidity axes (249 of 256 climates have land; the rest are filled from neighbours). Also the land's mean (802 mm outside Antarctica), rainfall by 2° of latitude, and its quantiles. The table explains 69% of the variance of Earth's own rainfall in log terms. It follows the zonal pattern except for the wet west coasts around 49°S (Patagonia and New Zealand), which get their rain from mountains.
+  - `precipitation.py` merges into the existing `earth-priors.js`, so it runs without the TerraMesh samples; `build_priors.py` carries `out/precip_stats.json` through a full rebuild.
 - **relief:**
   - Land hypsometry for the whole world (`mountains.py`): GEBCO's lowlands outside GMBA's ranges, plus every GMBA range's area spread from its low point to its high point. That spread follows how GEBCO's own ranges fill theirs. The North Atlantic window's curve is kept as `hypsoLandNorthAtlantic`.
   - Sea hypsometry at 101 quantiles.

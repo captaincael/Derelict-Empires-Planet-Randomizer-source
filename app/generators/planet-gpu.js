@@ -15,7 +15,7 @@ if (!TB || !M) { console.error('planet-gpu.js needs topobathy.js and planet-mode
 const K = () => window.ComposerConst;
 const EW = 512, EH = 256, CW = 256, CH = 128;
 const FLUIDS = {none: 0, liquid: 1, ice: 2, lava: 3};
-const VIEWS = {result: 0, elevation: 1, continents: 2, plates: 3, temperature: 4, humidity: 5, cover: 6, civ: 7, rivers: 8};
+const VIEWS = {result: 0, elevation: 1, continents: 2, plates: 3, temperature: 4, humidity: 5, cover: 6, civ: 7, rivers: 8, rainfall: 9};
 
 // ---------- the settings a layer reads ----------
 const planetOf = (doc, L) => (doc && doc.planets && L.params && doc.planets[L.params.planet]) || null;
@@ -134,6 +134,10 @@ float earthDetail( vec3 P ) {
 const TERRAIN = TB.LIB + TB.ELEV + HYPSO + COMMON + DETAIL + ERO + `
 uniform float uDetail, uCraters, uCrScale, uLandRough, uBasinRough;
 uniform sampler2D uRiv;   // the Rivers view: drainage over the cells (riverTex)
+uniform sampler2D uRainTab; uniform vec3 uRainT, uRainH; uniform float uRainShare;   // the Rainfall view: Earth's rainfall by climate (mm)
+float rainMm( float T, float rh ) {
+  vec2 t = vec2( clamp( ( rh - uRainH.x ) / ( uRainH.y - uRainH.x ), 0.5 / uRainH.z, 1.0 - 0.5 / uRainH.z ), clamp( ( T - uRainT.x ) / ( uRainT.y - uRainT.x ), 0.5 / uRainT.z, 1.0 - 0.5 / uRainT.z ) );
+  return texture( uRainTab, t ).r * uRainShare; }
 uniform int uGN2; uniform float uGP2[8]; uniform vec3 uGC2[8];
 vec3 basinGrad( float v ) {
   if( uGN2 < 1 ) return vec3( v ); if( v <= uGP2[0] ) return uGC2[0];
@@ -173,6 +177,10 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
     float lake = smoothstep( 0.0005, 0.004, r.y ) * land, riv = smoothstep( 1.3, 2.2, r.x ) * land;
     col = mix( col, vec3( 0.55, 0.8, 0.95 ), lake );
     col = mix( col, mix( vec3( 0.1, 0.35, 0.95 ), vec3( 0.0, 0.2, 0.75 ), smoothstep( 2.5, 4.0, r.x ) ), riv ); }
+  // rainfall (mm a year) on land: desert tan under 250, steppe, green from about 500, blue-green over 2000
+  if( uPView == 9 ) { float land = uFluid > 0.5 ? smoothstep( uFluidE - aa, uFluidE + aa, e ) : 1.0;
+    float mm = rainMm( tempAt( uv, max( h, uFluidH ) ), texture( uClim, uv ).g ), t = clamp( log( max( mm, 25.0 ) / 25.0 ) / log( 4000.0 / 25.0 ), 0.0, 1.0 );
+    col = mix( vec3( 0.06, 0.1, 0.18 ), ramp( t, vec3( 0.85, 0.7, 0.45 ), vec3( 0.9, 0.85, 0.55 ), vec3( 0.55, 0.75, 0.3 ), vec3( 0.15, 0.55, 0.3 ), vec3( 0.1, 0.35, 0.65 ) ), land ); }
   m = Mat( col, h, ro, 0.0, vec3( 0.0 ), 0.0 ); }`;
 
 const COVER = COMMON + `
@@ -440,8 +448,9 @@ function fields(c, doc, L) {
   const F = old || {E: c.tex(EW, EH, 'rgba32f', null), wet: c.tex(CW, CH, 'rgba16f', null), O1: c.tex(CW, CH, 'rgba16f', null), O2: c.tex(CW, CH, 'rgba16f', null),
     tmp: c.tex(CW, CH, 'rgba16f', null), C: c.tex(CW, CH, 'rgba32f', null), curA: null, curB: null};
   F.gate = hl.gate; F.st = st; F.lut = lut;
-  F.ero = erosionFor(c, id, P, F, tl, fk); F.eroMissing = P.erosion > 0 && !F.ero;
-  elevDraw(c, EP, st, tl, lut, P.hypsometry ?? 0.6, EW, EH, F.E, F.ero);
+  // the climate is worked out from the land before erosion (erosion needs its rainfall; it moves no coast and changes
+  // heights little), then the elevation is drawn again with the erosion
+  elevDraw(c, EP, st, tl, lut, P.hypsometry ?? 0.6, EW, EH, F.E, null);
   c.use(c.prog('planet:wet', K().HEAD + WET_FS));
   c.sampler('uE', F.E); c.u1f('uFluidE', fluidE(P)); c.u1f('uFluidOn', P.fluid === 'none' ? 0 : 1);
   c.draw([F.wet], CW, CH, {fullW: CW, fullH: CH, offY: 0});
@@ -458,6 +467,8 @@ function fields(c, doc, L) {
   c.u1f('uAtmo', Math.min(1, Math.max(0, (P.pressure ?? 1) / 0.05)));
   c.draw([F.C], CW, CH, {fullW: CW, fullH: CH, offY: 0});
   spreadRH(c, P, F, cv.n);
+  F.ero = erosionFor(c, id, P, F, tl, fk); F.eroMissing = P.erosion > 0 && !F.ero;
+  if (F.ero) elevDraw(c, EP, st, tl, lut, P.hypsometry ?? 0.6, EW, EH, F.E, F.ero);
   F.key = fk; F.st = st; F.lut = lut; F.cells = cv.n; F.tg = cv.tg;
   c.planetFields.set(id, F);
   return F;
@@ -540,6 +551,29 @@ function worker() {
   } catch (e) { eroWorker = null; }
   return eroWorker;
 }
+// ---------- rainfall on the cells ----------
+// Each cell's annual rainfall (mm): Earth's land rainfall for its climate (WorldClim, planet-model.js rainAt) at its
+// temperature (the climate's, lapsed to the cell's height) and relative humidity, times the share that falls as
+// running water (rainShare: none on a dry, lava or airless world). Drainage and erosion weigh each cell's water by it,
+// as a fraction of Earth's land mean, so an Earth-like planet erodes about as before and wet regions carry the big
+// rivers. Cached on the cells.
+function cellRain(c, P, F, cl) {
+  if (cl.rain) return cl.rain;
+  const g = cl.grid, mm = new Float64Array(g.N), share = M.rainShare(P), RT = M.rainTable();
+  if (share > 0 && RT) {
+    const C = c.readFloat(F.C, 0, 0, CW, CH), lapse = P.lapse ?? -5.5, pk = P.peakKm ?? 8.8;
+    for (let k = 0; k < g.N; k++) {
+      const [u, v] = g.uv(k), x = u * CW - 0.5, y = Math.min(CH - 1.001, Math.max(0, v * CH - 0.5)), x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      const at = (ch) => { const p = (xx, yy) => C[(yy * CW + ((xx % CW) + CW) % CW) * 4 + ch];
+        return (p(x0, y0) * (1 - fx) + p(x0 + 1, y0) * fx) * (1 - fy) + (p(x0, y0 + 1) * (1 - fx) + p(x0 + 1, y0 + 1) * fx) * fy; };
+      mm[k] = share * M.rainAt(at(0) + lapse * Math.max(cl.E[k * 4], 0) * pk, at(1));
+    }
+  }
+  const w = new Float64Array(g.N), mean = RT ? RT.earthMean : 1;
+  for (let k = 0; k < g.N; k++) w[k] = mm[k] / mean;
+  return (cl.rain = {mm, w});
+}
+
 function erosionFor(c, id, P, F, tl, fk) {
   const E = window.EROSION;
   if (!(P.erosion > 0) || !E) { if (F.ero) c.free(F.ero.tex); return null; }
@@ -554,14 +588,15 @@ function erosionFor(c, id, P, F, tl, fk) {
     if (w) {
       if (eroWait.get(id) !== ek) {
         const h = new Float64Array(g.N); for (let k = 0; k < g.N; k++) h[k] = cl.E[k * 4];
+        const rain = Float64Array.from(cellRain(c, P, F, cl).w);
         eroWait.set(id, ek);
-        w.postMessage({id: ++eroJob, planet: id, key: ek, n: ERO_N, h, sea, strength: P.erosion}, [h.buffer]);
+        w.postMessage({id: ++eroJob, planet: id, key: ek, n: ERO_N, h, rain, sea, strength: P.erosion}, [h.buffer, rain.buffer]);
       }
       if (F.ero) c.free(F.ero.tex);
       return null;   // the planet without erosion until the worker is done
     }
     const h = new Float64Array(g.N); for (let k = 0; k < g.N; k++) h[k] = cl.E[k * 4];
-    const o = E.erode(g, h, {sea, strength: P.erosion});
+    const o = E.erode(g, h, {sea, strength: P.erosion, rain: cellRain(c, P, F, cl).w});
     r = {key: ek, h: o.h, delta: o.delta}; eroDone.set(id, r);
   }
   const IG = window.ICOGRID, f = IG.smoothTexData(g, r.delta);   // the change and its gradient, for icoSmooth
@@ -574,7 +609,7 @@ const erosionPending = () => eroWait.size > 0;
 
 // ---------- drainage (drainage.js) on those cells ----------
 // Where water goes on the planet: the sea takes it away (on a dry world, the basins below the datum do); depressions
-// fill to their spill height as lakes. Rain is even for now (the climate's rainfall comes later). Cached with the
+// fill to their spill height as lakes. Each cell's water is its area x its rainfall (cellRain). Cached with the
 // cells. The view's texture over the cells: log10 of the cells upstream (the cell's own included), lake depth (e),
 // 1 for the sea, the cell's height.
 function drainage(c, doc, id, n = ERO_N) {
@@ -584,8 +619,9 @@ function drainage(c, doc, id, n = ERO_N) {
   if (cl.drain && cl.drain.dk === dk) return cl.drain;
   const P = doc.planets[id], g = cl.grid, h = new Float64Array(g.N), fe = seaE(P);
   for (let k = 0; k < g.N; k++) h[k] = ero ? ero.h[k] : cl.E[k * 4];
-  const d = D.drain(g, h, {sea: fe});
-  d.cells = cl; d.seaE = fe; d.h = h; d.dk = dk;
+  const rain = cellRain(c, P, F, cl);
+  const d = D.drain(g, h, {sea: fe, rain: rain.w});
+  d.rain = rain.mm; d.cells = cl; d.seaE = fe; d.h = h; d.dk = dk;
   return (cl.drain = d);
 }
 function riverTex(c, doc, id) {
@@ -593,7 +629,7 @@ function riverTex(c, doc, id) {
   if (!d) return null;
   if (d.tex) return d.tex;
   const g = d.cells.grid, IG = window.ICOGRID, mean = 4 * Math.PI / g.N, f = new Float32Array(g.N * 4);
-  for (let k = 0; k < g.N; k++) f.set([Math.log10(d.flow[k] / mean), d.level[k] - d.h[k], d.outlet[k], d.h[k]], k * 4);
+  for (let k = 0; k < g.N; k++) f.set([Math.log10(Math.max(d.flow[k] / mean, 1e-6)), d.level[k] - d.h[k], d.outlet[k], d.h[k]], k * 4);
   // freed with the planet's other textures: keep one per planet
   c.planetRiv = c.planetRiv || new Map();
   const old = c.planetRiv.get(id); if (old) c.free(old);
@@ -627,6 +663,9 @@ const BINDS = {
     c.u1f('crDensity', 0.5); c.u1f('crDepth', P.craterDepth ?? 0.6); c.u1f('crRim', (P.craterDepth ?? 0.6) * 0.5);
     c.u1f('uMountLine', P.mountainLine ?? 0.45); c.u1f('uLandRough', P.landRough ?? 0.85); c.u1f('uBasinRough', P.basinRough ?? 0.85);
     c.gradient(P.gradient); c.gradient(P.basinGradient, '2');
+    { const RT = M.rainTable();
+      if (RT && !c.planetRainTab) c.planetRainTab = c.tex(RT.NH, RT.NT, 'rgba32f', RT.data, {clampS: true});
+      c.sampler('uRainTab', c.planetRainTab || c.zero); c.u3f('uRainT', RT ? RT.t : [0, 1, 1]); c.u3f('uRainH', RT ? RT.h : [0, 1, 1]); c.u1f('uRainShare', M.rainShare(P)); }
     eroUniforms(c, F.ero);   // sets uIcoN: the erosion and the rivers share the grid (ERO_N)
     const rv = P.view === 'rivers' && c.planetRiv && c.planetRiv.get(L.params.planet);
     c.sampler('uRiv', rv || c.zero); if (rv && !F.ero) c.u1i('uIcoN', ERO_N);
@@ -697,19 +736,20 @@ function stats(c, doc, id) {
   if (!F || !P) return null;
   const C = c.readFloat(F.C, 0, 0, CW, CH), Ev = c.readFloat(F.E, 0, 0, EW, EH);
   const fe = fluidE(P), wetOn = P.fluid !== 'none';
-  let tot = 0, land = 0, T = 0, Tl = 0, ice = 0, rhL = 0, cold = 0, hot = 0, mtn = 0;
+  let tot = 0, land = 0, T = 0, Tl = 0, ice = 0, rhL = 0, cold = 0, hot = 0, mtn = 0, rain = 0;
+  const share = M.rainShare(P);
   for (let y = 0; y < CH; y++) {
     const w = Math.cos(((y + 0.5) / CH - 0.5) * Math.PI);
     for (let x = 0; x < CW; x++) {
       const i = (y * CW + x) * 4, e = Ev[((y * 2) * EW + x * 2) * 4], wet = wetOn && e < fe;
       const t = C[i] + (wet ? 0 : (P.lapse ?? -5.5) * Math.max(e, 0) * (P.peakKm ?? 8.8)), tr = C[i + 2];
       tot += w; T += t * w;
-      if (!wet) { land += w; Tl += t * w; if (e > 0 && Ev[((y * 2) * EW + x * 2) * 4 + 3] > 0.5) mtn += w; rhL += C[i + 1] * w; if (P.polarIce !== false && t + tr * 0.25 < (P.iceLine ?? -3) && C[i + 1] > 0.075) ice += w; }
+      if (!wet) { land += w; Tl += t * w; if (e > 0 && Ev[((y * 2) * EW + x * 2) * 4 + 3] > 0.5) mtn += w; rhL += C[i + 1] * w; if (share > 0) rain += (M.rainAt(t, C[i + 1]) || 0) * share * w; if (P.polarIce !== false && t + tr * 0.25 < (P.iceLine ?? -3) && C[i + 1] > 0.075) ice += w; }
       else if (P.seaIce !== false && P.fluid === 'liquid' && t < (P.seaIceT ?? -8)) ice += w;
       if (t < -20) cold += w; if (t > 30) hot += w;
     }
   }
-  return {land: land / tot, meanT: T / tot, landT: land ? Tl / land : 0, landRH: land ? rhL / land : 0, ice: ice / tot, mountains: land ? mtn / land : 0, cells: F.cells, tg: F.tg};
+  return {land: land / tot, meanT: T / tot, landT: land ? Tl / land : 0, landRH: land ? rhL / land : 0, landRain: land ? rain / land : 0, ice: ice / tot, mountains: land ? mtn / land : 0, cells: F.cells, tg: F.tg};
 }
 
 if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)

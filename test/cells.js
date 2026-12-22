@@ -105,6 +105,29 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     await mapShot("rivers-uneroded");
     await setP({ view: "result" });
 
+    // ---- rainfall: Earth's land rainfall by climate (WorldClim), on the cells and in the menu's numbers ----
+    const rn = await page.evaluate(() => {
+      const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], G = window.PLANET_GPU;
+      const D = G.drainage(c, d, id), g = D.cells.grid, st = G.stats(c, d, id);
+      const band = (a, b) => { let s = 0, w = 0; for (let k = 0; k < g.N; k++) { if (D.outlet[k]) continue; const la = Math.abs(Math.asin(g.pos[k * 3 + 1]) * 180 / Math.PI); if (la >= a && la < b) { s += D.rain[k] * g.area[k]; w += g.area[k]; } } return w ? s / w : null; };
+      let land = 0, rl = 0;
+      for (let k = 0; k < g.N; k++) if (!D.outlet[k]) { land += g.area[k]; rl += D.rain[k] * g.area[k]; }
+      // rain-weighted flow: the sum of all water equals the sum of rain x area
+      let tot = 0, atOut = 0; for (let k = 0; k < g.N; k++) { tot += D.rain[k] / window.PLANET_MODEL.rainTable().earthMean * g.area[k]; if (D.outlet[k]) atOut += D.flow[k]; }
+      return { menu: st.landRain, cells: rl / land, tropics: band(0, 10), subtropics: band(18, 32), mid: band(40, 60), polar: band(65, 90), tot, atOut };
+    });
+    console.log(`    rainfall: land ${rn.menu.toFixed(0)} mm (menu), ${rn.cells.toFixed(0)} mm (cells); tropics ${rn.tropics.toFixed(0)}, subtropics ${rn.subtropics.toFixed(0)}, 40-60° ${rn.mid.toFixed(0)}, polar ${rn.polar.toFixed(0)} mm`);
+    check(rn.menu > 450 && rn.menu < 1200 && Math.abs(rn.cells - rn.menu) < 0.25 * rn.menu, `the Earth-like planet's land rainfall is Earth-like (Earth: 802 mm): ${rn.menu.toFixed(0)} mm`);
+    // Earth's land: 0-10° about 1800 mm, 18-32° about 520, 40-60° about 550, polar about 300
+    check(rn.tropics > rn.subtropics * 2 && rn.polar < rn.tropics / 2 && rn.mid > rn.subtropics * 0.7, "wet tropics, dry subtropics, mid-latitudes about as wet as the subtropics, dry poles");
+    check(Math.abs(rn.atOut - rn.tot) < 1e-6 * rn.tot, "all the rain reaches the sea");
+    await setP({ view: "rainfall" });
+    const rv = await page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, W = c.docW, H = c.docH, A = c.readFloat(c.acc[0], 0, 0, W, H); let tan = 0, green = 0, n = 0;
+      for (let i = 0; i < W * H; i += 5) { n++; const r = A[i * 4], g = A[i * 4 + 1], b = A[i * 4 + 2]; if (r > 0.7 && g > 0.55 && b < 0.6) tan++; if (g > r + 0.1 && g > b) green++; } return { tan: tan / n, green: green / n }; });
+    check(rv.tan > 0.003 && rv.green > 0.01, `the Rainfall view shows deserts (${(rv.tan * 100).toFixed(1)}%) and wet land (${(rv.green * 100).toFixed(1)}%)`);
+    await mapShot("rainfall");
+    await setP({ view: "result" });
+
     // ---- erosion: worked out in the worker, then the planet is redrawn with it ----
     const waitEro = () => page.waitForFunction(() => { window.LAYERS.flush(); return !window.PLANET_GPU.erosionPending(); }, null, { timeout: 30000, polling: 100 });
     const elev = () => page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], F = c.planetFields.get(id);
@@ -118,7 +141,7 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
       if (!F.ero) return null;
       // the worker's result is the window's own
       const g = F.ero.cl.grid, h = new Float64Array(g.N); for (let k = 0; k < g.N; k++) h[k] = F.ero.cl.E[k * 4];
-      const r = window.EROSION.erode(g, h, { sea: F.ero.sea, strength: 0.5 });
+      const r = window.EROSION.erode(g, h, { sea: F.ero.sea, strength: 0.5, rain: F.ero.cl.rain.w });
       let same = true; for (let k = 0; k < g.N; k++) if (r.delta[k] !== F.ero.delta[k]) { same = false; break; }
       let lo = 0; for (let k = 0; k < g.N; k++) lo = Math.min(lo, F.ero.delta[k]);
       const D = window.PLANET_GPU.drainage(c, d, id); let land = 0, lake = 0, lost = 0;
@@ -143,6 +166,13 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
       c.syncPlanet = true; const F = window.PLANET_GPU.fields(c, d, window.PLANET_GPU.terrainOf(d, Object.keys(d.planets)[0])); c.syncPlanet = false;
       return { before, after: !!F.ero }; });
     check(!sync.before && sync.after, "an export works the erosion out at once");
+    // a dry world has no rain and no rivers
+    await setP({ fluid: "none" });
+    const dry = await page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], G = window.PLANET_GPU;
+      const D = G.drainage(c, d, id); let m = 0; for (let k = 0; k < D.cells.grid.N; k++) m = Math.max(m, D.flow[k]); return { rain: G.stats(c, d, id).landRain, flow: m }; });
+    check(dry.rain === 0 && dry.flow === 0, "a world without water has no rain and no rivers");
+    await setP({ fluid: "liquid" });
+    await waitEro();
     // back to none: the planet is exactly as it was
     await setP({ erosion: 0 });
     const none = await elev();

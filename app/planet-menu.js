@@ -156,7 +156,7 @@ const TABS = [
     R('soilBright', 'Soil brightness', -0.5, 0.5, 0.01), R('landRough', 'Land roughness', 0, 1, 0.01), R('basinRough', 'Basin roughness', 0, 1, 0.01),
   ]],
 ];
-const VIEW_OPTS = [['result', 'Result'], ['elevation', 'Elevation'], ['continents', 'Continents'], ['plates', 'Plates'], ['temperature', 'Temperature'], ['humidity', 'Humidity'], ['cover', 'Land cover'], ['civ', 'Civilisation'], ['rivers', 'Rivers']];
+const VIEW_OPTS = [['result', 'Result'], ['elevation', 'Elevation'], ['continents', 'Continents'], ['plates', 'Plates'], ['temperature', 'Temperature'], ['humidity', 'Humidity'], ['cover', 'Land cover'], ['civ', 'Civilisation'], ['rivers', 'Rivers'], ['rainfall', 'Rainfall']];
 // settings that show or hide others: the tab is drawn again when they change
 const STRUCT = new Set(['plateaus', 'craters', 'civRoads', 'civRings']);
 
@@ -285,7 +285,7 @@ function showStats() {
   if (!s) return;
   const pc = v => Math.round(v * 100) + '%', dc = v => (v >= 0 ? '' : '−') + Math.abs(v).toFixed(1) + ' °C';
   const cv = hasCiv() && window.CIV ? window.CIV.stats(comp, st.id) : null, p1 = v => (v * 100).toFixed(v < 0.1 ? 1 : 0) + '%';
-  $('pmStats').innerHTML = `<b>${pc(s.land)}</b> land · <b>${pc(s.ice)}</b> ice · mean <b>${dc(s.meanT)}</b> (land ${dc(s.landT)}) · land humidity <b>${pc(s.landRH)}</b> · mountains <b>${pc(s.mountains || 0)}</b> of land · ${s.cells} cell${s.cells > 1 ? 's' : ''} per hemisphere` +
+  $('pmStats').innerHTML = `<b>${pc(s.land)}</b> land · <b>${pc(s.ice)}</b> ice · mean <b>${dc(s.meanT)}</b> (land ${dc(s.landT)}) · land humidity <b>${pc(s.landRH)}</b> · land rain <b>${Math.round(s.landRain || 0)} mm</b> · mountains <b>${pc(s.mountains || 0)}</b> of land · ${s.cells} cell${s.cells > 1 ? 's' : ''} per hemisphere` +
     (cv ? ` · built <b>${p1(cv.built)}</b> and farmed <b>${p1(cv.farm)}</b> of land · <b>${cv.cities}</b> cities, ${cv.roads} roads${cv.rings ? `, ${cv.rings} rings` : ''}` : '');
   $('pmStats').title = `Global mean from the radiative balance and greenhouse: ${dc(s.tg)}. Areas are of the sphere.`;
 }
