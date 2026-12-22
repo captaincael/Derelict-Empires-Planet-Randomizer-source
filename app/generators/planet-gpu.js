@@ -238,11 +238,20 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
 // colour and roughness as the sea. A river runs from each cell's centre to its receiver's, as wide as its discharge
 // makes it (times the Rivers setting), its course wiggled by a noise about a cell across so it doesn't run straight;
 // thinner than a pixel it fades rather than breaking up. A lake fills its cells up to their spill height, so its shore
-// follows the land's own detail; flat on the height map like the sea.
-const OCEAN = COMMON + window.ICOGRID.glsl() + `
-uniform vec3 uSeedOff;
-uniform float uFlatten, uDeepAt, uFluidRough; uniform vec3 uFluidEm;
-uniform sampler2D uRivA, uRivB, uLake, uRivPos; uniform float uRivOn, uRivW;
+// follows the land's own detail; flat on the height map like the sea. RIVERS is shared with the Civilisation layer
+// (no city fabric on the water); its noise has its own seed, and riverWarp below is the same arithmetic on the CPU.
+const RIVERS = window.ICOGRID.glsl() + `
+uniform sampler2D uRivA, uRivB, uLake, uRivPos; uniform float uRivOn, uRivW; uniform uint uRivSeedU; uniform vec3 uRivSeed;
+vec3 rivGrad( ivec3 c ) { vec3 r = vec3( pcg3( uvec3( c ) ^ uvec3( uRivSeedU, uRivSeedU * 747796405u, uRivSeedU * 2891336453u ) ) ) * ( 1.0 / 4294967295.0 );
+  float z = r.x * 2.0 - 1.0, a = r.y * 2.0 * PI, s = sqrt( max( 0.0, 1.0 - z * z ) ); return vec3( s * cos( a ), s * sin( a ), z ); }
+float rivNoise( vec3 p ) {
+  ivec3 i = ivec3( floor( p ) ); vec3 f = fract( p ), u = f * f * f * ( f * ( f * 6.0 - 15.0 ) + 10.0 );
+  float n000 = dot( rivGrad( i ), f ), n100 = dot( rivGrad( i + ivec3( 1, 0, 0 ) ), f - vec3( 1, 0, 0 ) );
+  float n010 = dot( rivGrad( i + ivec3( 0, 1, 0 ) ), f - vec3( 0, 1, 0 ) ), n110 = dot( rivGrad( i + ivec3( 1, 1, 0 ) ), f - vec3( 1, 1, 0 ) );
+  float n001 = dot( rivGrad( i + ivec3( 0, 0, 1 ) ), f - vec3( 0, 0, 1 ) ), n101 = dot( rivGrad( i + ivec3( 1, 0, 1 ) ), f - vec3( 1, 0, 1 ) );
+  float n011 = dot( rivGrad( i + ivec3( 0, 1, 1 ) ), f - vec3( 0, 1, 1 ) ), n111 = dot( rivGrad( i + ivec3( 1, 1, 1 ) ), f - vec3( 1, 1, 1 ) );
+  return mix( mix( mix( n000, n100, u.x ), mix( n010, n110, u.x ), u.y ), mix( mix( n001, n101, u.x ), mix( n011, n111, u.x ), u.y ), u.z ) * 1.8; }
+float rivFbm( vec3 p ) { float s = 0.0, a = 0.5, n = 0.0; for( int o = 0; o < 3 + uLoop0; ++o ) { s += a * rivNoise( p ); n += a; p = p * 2.0 + vec3( 17.3, 9.1, 3.7 ); a *= 0.5; } return s / n; }
 float segDist( vec3 P, vec3 a, vec3 b ) { vec3 ab = b - a; float t = clamp( dot( P - a, ab ) / max( dot( ab, ab ), 1e-14 ), 0.0, 1.0 ); return length( P - a - ab * t ); }
 // a cell's segments: to its receiver (A.x, half width A.y) and from its three biggest tributaries (A.z, B.x, B.z)
 float riverCov( vec3 P, float px ) {
@@ -260,6 +269,21 @@ vec2 lakeAt( vec3 P ) {
   ivec3 c; vec3 w; icoLocate( P, c, w );
   vec4 a = icoFetch( uLake, c.x ), b = icoFetch( uLake, c.y ), d = icoFetch( uLake, c.z );
   return vec2( max( a.x, max( b.x, d.x ) ), a.y * w.x + b.y * w.y + d.y * w.z ); }
+// the river at P (0..1; px: the pixel's size in radians), its course bent by a noise about a cell across
+float riverWater( vec3 P, float px ) {
+  float s = 1.2 / float( uIcoN ); vec3 q = P / s + uRivSeed;
+  return riverCov( normalize( P + 0.6 * s * vec3( rivFbm( q ), rivFbm( q + vec3( 3.7, 1.1, 5.9 ) ), rivFbm( q + vec3( 8.2, 6.4, 2.6 ) ) ) ), px ); }
+// a lake at P (0..1): e the pixel's elevation, aaE its antialiasing; level: the lake's, in elevation (-9: none)
+// the shore is where the land meets the level, leaning toward the lake cells (about the relief detail's size), so a
+// shallow lake's floor detail doesn't break it into specks
+float lakeWater( vec3 P, float e, float aaE, out float level ) {
+  vec2 lk = lakeAt( P ); level = lk.x;
+  if( lk.x < -5.0 ) return 0.0;
+  return smoothstep( 0.02, 0.15, lk.y ) * smoothstep( -aaE, aaE, lk.x - e + 0.03 * ( lk.y - 0.5 ) ); }`;
+
+const OCEAN = COMMON + RIVERS + `
+uniform vec3 uSeedOff;
+uniform float uFlatten, uDeepAt, uFluidRough; uniform vec3 uFluidEm;
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   float h = a.a, aa = max( fwidth( h ) * 0.75, 1e-6 );
   float wt = uFluid > 0.5 ? smoothstep( uFluidH + aa, uFluidH - aa, h ) : 0.0;
@@ -269,18 +293,12 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
   float hOut = uFlatten > 0.5 ? max( h, uFluidH ) : h, hCov = uFlatten > 0.5 ? wt : 0.0, water = wt, lake = 0.0;
   float e = elevOfH( h ), aaE = max( fwidth( e ) * 0.75, 1e-6 ), px = max( length( dFdx( P ) ), length( dFdy( P ) ) );   // before any branch
   if( uRivOn > 0.5 && wt < 0.999 ) {
-    vec2 lk = lakeAt( P );
-    if( lk.x > -5.0 ) {
-      // the shore where the land meets the level, leaning toward the lake cells (about the relief detail's size), so a
-      // shallow lake's floor detail doesn't break it into specks
-      float dz = lk.x - e + 0.03 * ( lk.y - 0.5 );
-      lake = smoothstep( 0.02, 0.15, lk.y ) * smoothstep( -aaE, aaE, dz );
-      float lh = uDatum + lk.x * uLandRelief;
+    float lv; lake = lakeWater( P, e, aaE, lv );
+    if( lake > 0.0 ) {
+      float lh = uDatum + lv * uLandRelief;
       col = mix( col, gradient( clamp( ( lh - h ) / max( uSeaDepth, 1e-4 ) / max( uFluidE + 1.0, 0.05 ) + 0.03, 0.0, 1.0 ) ), lake * ( 1.0 - wt ) );
       if( uFlatten > 0.5 ) { hOut = max( hOut, mix( h, lh, step( 0.0, lake - 1e-3 ) ) ); hCov = max( hCov, lake ); } }
-    float s = 1.2 / float( uIcoN ); vec3 q = P / s + uSeedOff;
-    vec3 Pw = normalize( P + 0.6 * s * vec3( fbm( q, 3, 2.0, 0.5 ), fbm( q + vec3( 3.7, 1.1, 5.9 ), 3, 2.0, 0.5 ), fbm( q + vec3( 8.2, 6.4, 2.6 ), 3, 2.0, 0.5 ) ) );
-    float riv = riverCov( Pw, px ) * ( 1.0 - max( wt, lake ) );
+    float riv = riverWater( P, px ) * ( 1.0 - max( wt, lake ) );
     col = mix( col, gradient( 0.08 ), riv );
     water = max( max( wt, lake ), riv + max( wt, lake ) ); }
   water = min( water, 1.0 );
@@ -749,12 +767,82 @@ function riverData(c, doc, id) {
     c.planetRivD = c.planetRivD || new Map();
     const old = c.planetRivD.get(id); if (old) { c.free(old.A); c.free(old.B); c.free(old.L); }
     let la = 0, land = 0; for (let k = 0; k < N; k++) if (!d.outlet[k]) { land += g.area[k]; if (level[k] > d.h[k] + 1e-9) la += g.area[k]; }
-    d.rivData = {A: mk(A), B: mk(B), L: mk(Lk), pos: cellPosTex(c, g), hw, flow, level, lakes: lb.lakes, terminal: lb.terminal, dry: lb.dry, lakeShare: la / land};
+    d.rivData = {A: mk(A), B: mk(B), L: mk(Lk), pos: cellPosTex(c, g), hw, flow, level, segA: A, segB: B, lakeL: Lk, lakes: lb.lakes, terminal: lb.terminal, dry: lb.dry, lakeShare: la / land};
     c.planetRivD.set(id, d.rivData);
   }
   return d.rivData;
 }
 // not while the erosion is still being worked out: the land before it holds far more water in its hollows
+// ---------- the drawn rivers on the CPU ----------
+// The same noise as RIVERS' rivFbm (composer.js's pcg3 and gradient noise, in 32-bit integers), so the CPU knows
+// where a river shows: the Civilisation generator builds cities on them.
+function pcg3u(x, y, z) {
+  x = (Math.imul(x, 1664525) + 1013904223) >>> 0; y = (Math.imul(y, 1664525) + 1013904223) >>> 0; z = (Math.imul(z, 1664525) + 1013904223) >>> 0;
+  x = (x + Math.imul(y, z)) >>> 0; y = (y + Math.imul(z, x)) >>> 0; z = (z + Math.imul(x, y)) >>> 0;
+  x = (x ^ (x >>> 16)) >>> 0; y = (y ^ (y >>> 16)) >>> 0; z = (z ^ (z >>> 16)) >>> 0;
+  x = (x + Math.imul(y, z)) >>> 0; y = (y + Math.imul(z, x)) >>> 0; z = (z + Math.imul(x, y)) >>> 0;
+  return [x, y, z];
+}
+function rivNoiseJS(px, py, pz, su) {
+  const ix = Math.floor(px), iy = Math.floor(py), iz = Math.floor(pz), fx = px - ix, fy = py - iy, fz = pz - iz;
+  const s1 = Math.imul(su, 747796405) >>> 0, s2 = Math.imul(su, 2891336453 | 0) >>> 0;
+  const gd = (dx, dy, dz) => {
+    const r = pcg3u(((ix + dx) ^ su) >>> 0, ((iy + dy) ^ s1) >>> 0, ((iz + dz) ^ s2) >>> 0);
+    const z = r[0] / 4294967295 * 2 - 1, a = r[1] / 4294967295 * 2 * Math.PI, s = Math.sqrt(Math.max(0, 1 - z * z));
+    return s * Math.cos(a) * (fx - dx) + s * Math.sin(a) * (fy - dy) + z * (fz - dz);
+  };
+  const q = (f) => f * f * f * (f * (f * 6 - 15) + 10), ux = q(fx), uy = q(fy), uz = q(fz), mix = (a, b, w) => a + (b - a) * w;
+  return mix(mix(mix(gd(0, 0, 0), gd(1, 0, 0), ux), mix(gd(0, 1, 0), gd(1, 1, 0), ux), uy), mix(mix(gd(0, 0, 1), gd(1, 0, 1), ux), mix(gd(0, 1, 1), gd(1, 1, 1), ux), uy), uz) * 1.8;
+}
+function rivFbmJS(x, y, z, su) { let s = 0, a = 0.5, n = 0; for (let o = 0; o < 3; o++) { s += a * rivNoiseJS(x, y, z, su); n += a; x = x * 2 + 17.3; y = y * 2 + 9.1; z = z * 2 + 3.7; a *= 0.5; } return s / n; }
+// where the shader looks up the river for the point X (riverWater's warp)
+function riverWarp(X, rs, n) {
+  const s = 1.2 / n, q = [X[0] / s + rs.off[0], X[1] / s + rs.off[1], X[2] / s + rs.off[2]], k = 0.6 * s;
+  const w = [X[0] + k * rivFbmJS(q[0], q[1], q[2], rs.u), X[1] + k * rivFbmJS(q[0] + 3.7, q[1] + 1.1, q[2] + 5.9, rs.u), X[2] + k * rivFbmJS(q[0] + 8.2, q[1] + 6.4, q[2] + 2.6, rs.u)];
+  const l = Math.hypot(w[0], w[1], w[2]); return [w[0] / l, w[1] / l, w[2] / l];
+}
+// the planet's drawn rivers, for placing things on them (null without rivers):
+//   dist(X): radians from X to the nearest river's centre line as drawn, and that river's half width (real, radians)
+//   onRiver(k, t): a point on the drawn river from cell k toward its receiver, about t of the way (null if none)
+function riverGeom(c, doc, id, F) {
+  const P = doc.planets[id];
+  if (!P || !riversOn(P, F)) return null;
+  const rd = riverData(c, doc, id), D = rd && drainage(c, doc, id);
+  if (!rd || !D) return null;
+  const g = D.cells.grid, pos = g.pos, rs = riverSeed(P), L = new Float64Array(6);
+  const pt = (k) => [pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]];
+  const near = (W, a, b) => { const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], aw = [W[0] - a[0], W[1] - a[1], W[2] - a[2]];
+    const t = Math.min(1, Math.max(0, (aw[0] * ab[0] + aw[1] * ab[1] + aw[2] * ab[2]) / Math.max(ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2], 1e-14)));
+    return [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]; };
+  const dist = (X) => {
+    const W = riverWarp(X, rs, ERO_N); g.locate(W[0], W[1], W[2], L); let best = Infinity, bhw = 0;
+    for (let i = 0; i < 3; i++) {
+      const k = L[i], A = rd.segA, B = rd.segB, to = [A[k * 4], A[k * 4 + 2], B[k * 4], B[k * 4 + 2]], hw = [A[k * 4 + 1], A[k * 4 + 3], B[k * 4 + 1], B[k * 4 + 3]];
+      for (let j = 0; j < 4; j++) { if (to[j] < 0) continue; const Q = near(W, pt(k), pt(to[j])), d = Math.hypot(W[0] - Q[0], W[1] - Q[1], W[2] - Q[2]); if (d < best) { best = d; bhw = hw[j]; } }
+    }
+    return {d: best, hw: bhw};
+  };
+  const onRiver = (k, t) => {
+    const r = D.recv[k]; if (r < 0) return null;
+    const a = pt(k), b = pt(r); let X = norm3([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]), err = 1;
+    // move X until the point the shader looks up lies on the segment (a damped fixed point: the warp bends by under a cell)
+    for (let it = 0; it < 40 && err > 1e-7; it++) { const W = riverWarp(X, rs, ERO_N), Q = near(W, a, b), rv = [W[0] - Q[0], W[1] - Q[1], W[2] - Q[2]]; err = Math.hypot(rv[0], rv[1], rv[2]); X = norm3([X[0] - 0.7 * rv[0], X[1] - 0.7 * rv[1], X[2] - 0.7 * rv[2]]); }
+    return err < 0.02 * 1.2 / ERO_N ? X : null;
+  };
+  return {P, D, rd, g, dist, onRiver, R: P.radiusKm ?? 6371};
+}
+const norm3 = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+
+// the RIVERS uniforms, for the Ocean and the Civilisation layers (riverData already worked out in their prepare)
+function riverUniforms(c, P, id, F) {
+  const rd = riversOn(P, F) && c.planetRivD && c.planetRivD.get(id);
+  c.u1f('uRivOn', rd ? 1 : 0); c.u1f('uRivW', P.rivers ?? 0); c.u1i('uIcoN', ERO_N);
+  c.sampler('uRivA', rd ? rd.A : c.zero); c.sampler('uRivB', rd ? rd.B : c.zero); c.sampler('uLake', rd ? rd.L : c.zero); c.sampler('uRivPos', rd ? rd.pos : c.zero);
+  const rs = riverSeed(P); c.gl.uniform1ui(c.L('uRivSeedU'), rs.u); c.u3f('uRivSeed', rs.off);
+  return rd;
+}
+// the noise's seeds: the planet's, as the Ocean's own noise had them
+function riverSeed(P) { const s = K().seedOf((P.seed ?? 1) + 311); return {u: K().seedOf(P.seed ?? 1), off: [(s & 1023) / 10.24, ((s >>> 10) & 1023) / 10.24, ((s >>> 20) & 1023) / 10.24]}; }
 const riversOn = (P, F) => (P.rivers ?? 0) > 0 && P.fluid === 'liquid' && !(F && F.eroMissing);
 
 // ---------- binding ----------
@@ -799,9 +887,7 @@ const BINDS = {
   planetOcean(c, doc, L, F) {
     const P = common(c, doc, L, F);
     c.u1f('uFlatten', P.flatten === false ? 0 : 1); c.u1f('uDeepAt', P.deepAt ?? 0.15); c.u1f('uFluidRough', P.fluidRough ?? 0.15);
-    const rd = riversOn(P, F) && c.planetRivD && c.planetRivD.get(L.params.planet);
-    c.u1f('uRivOn', rd ? 1 : 0); c.u1f('uRivW', P.rivers ?? 0); c.u1i('uIcoN', ERO_N);
-    c.sampler('uRivA', rd ? rd.A : c.zero); c.sampler('uRivB', rd ? rd.B : c.zero); c.sampler('uLake', rd ? rd.L : c.zero); c.sampler('uRivPos', rd ? rd.pos : c.zero);
+    riverUniforms(c, P, L.params.planet, F);
     c.u3f('uFluidEm', hex3(P.fluidEmissive || '#000000').map(v => v * (P.fluidGlow ?? 1)));
     c.gradient(P.fluidGradient);
   },
@@ -876,5 +962,5 @@ function stats(c, doc, id) {
 }
 
 if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)
-window.PLANET_GPU = {ORDER, makeGroup, stats, riverData, lakeBalance, fields, cells, drainage, erosionPending, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
+window.PLANET_GPU = {ORDER, makeGroup, stats, riverData, lakeBalance, riverGeom, riverWarp, riverUniforms, riversOn, RIVERS, fields, cells, drainage, erosionPending, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
 })();

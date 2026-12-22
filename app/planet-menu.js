@@ -134,6 +134,7 @@ const TABS = [
     H('Where'),
     R('civClimate', 'Earth\'s climate preference', 0, 1, 0.01, '1: built and farmed where Earth\'s are, by temperature and humidity (TerraMesh with WorldClim). 0: any land alike, as an alien species might'),
     R('civCoast', 'Coasts', 0, 3, 0.01, 'How strongly people gather on coasts. 1: Earth\'s (1.4 times the built share near the sea, 0.8 times 800 km inland, after the climate)'),
+    R('civRivers', 'On rivers', 0, 1, 0.01, 'The share of cities built on a river (with Rivers and lakes on): on the bigger rivers, more at confluences and mouths. Earth: over half its people live within 3 km of a river or lake (Kummu et al. 2011)'),
     H('Roads'),
     R('civRoads', 'Roads', 0, 3, 0.01, 'Roads between neighbouring cities over land'),
     R('civRoadReach', 'Road reach (°)', 1, 40, 0.5, 'The longest road', {show: P => P.civRoads > 0}),

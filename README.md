@@ -64,6 +64,7 @@ Documents with a Topobathy layer open as a planet (Terrain + Ocean, the guide ke
 - **Where:** built and farmed land follows Earth's (Esri 10 m land cover from TerraMesh): by temperature and humidity, by height, less in mountains (GMBA), and more near coasts. **Earth's climate preference** at 0 treats all land alike, for alien builders.
 - **How much:** **Built-up land** and **Farmland** are shares of the land, and the generator hits them exactly (Earth today: 3.4% and 12.2%). Past what Earth's spread gives, built land fills everything in, which makes an ecumenopolis.
 - **Cities:** a Zipf-sized set (**Cities**, **Size inequality**, **City size**, **Best land only**), plus thin **Towns** in between. **Roads** join neighbouring cities over land, up to **Road reach**.
+- **On rivers** (0.5 for new planets; a saved planet without it has 0, so its cities stay where they were): the share of cities built on the planet's drawn rivers (with **Rivers and lakes** on). Sites are weighted by the land's suitability and the river's size, three times at confluences and mouths, and only rivers at least 300 m wide at Earth's widths count. Each city sits on the river exactly where it is drawn: `PLANET_GPU.riverGeom` mirrors the shader's meander noise in 32-bit integer arithmetic. On the Earth-like preset 77 of 160 cities are on rivers, a median 56 m from the centre line, and 53% of cities are within 3 km of a river (Kummu et al. 2011: over half of Earth's people live within 3 km of a river or lake). The city fabric stops at the banks, so rivers and lakes run through cities.
 - **Arcologies:** **Ring cities** turns a share of the cities into concentric rings of light, with **Ring size** and **Ring gaps** (arcs).
 - **Lights:** these are emissive and always on (dim by default, because the exported material glows by day too). Two colours, a glow around cities, and road lights; the brightest parts are the city centres. **Street scale**, **Darken built land** and **Field colours** set the daytime look.
 - The menu's map has a **Civilisation** view, and its numbers show the built and farmed shares, cities, roads and rings.
@@ -171,7 +172,7 @@ npm install
 npm start                # run from source
 npm test                 # old engine, Hyperborea export (scratch copy of the project), material compiler, .dplanet format
 node test/parity.js      # pixel parity with Cellestial Bodies/planet/PlanetTextureRandomizer_v5.exe (no browser opens)
-node test/civ.js [dir]        # the Civilisation generator: the button, Earth's built and farmed shares, by climate, the presets, Cancel, save
+node test/civ.js [dir]        # the Civilisation generator: the button, Earth's built and farmed shares, by climate, cities on rivers (in the shader's river, the CPU's noise against the GPU's, 0 = as before), the presets, Cancel, save
 node test/planet.js [dir]     # the Planet menu: one press, the climate (Earth-like numbers), tilt, presets, Randomize, Cancel, save/open, strip exports, Topobathy migration
 node test/topobathy.js [dir]  # the planet's elevation: land share, dry worlds, fluids, the land guide, undo, save/open
 node test/priors.js      # (in npm test) the Earth priors and the climate curves

@@ -5,7 +5,9 @@
 // Where: Earth's built-up and cropland shares by climate (TerraMesh's Esri land cover joined with WorldClim, the same
 // table as the land cover), changed by height, mountain ground (GMBA) and distance from the coast as on Earth
 // (data/earth-priors.js: civ). Worked out on the CPU from the planet's fields, once per change of the settings:
-//   cities: Zipf-sized, placed by that suitability, kept apart; towns spread thin over the good land
+//   cities: Zipf-sized, placed by that suitability, kept apart; towns spread thin over the good land. A share of them
+//           (On rivers) is built on the planet's drawn rivers: by suitability and the river's size, more at
+//           confluences and mouths, at the very point the river shows (PLANET_GPU.riverGeom)
 //   D (1024 x 512): built share, farmed share, light halo, centrality (the density's rank). The built share is the cities'
 //                   density ranked over the land and given Earth's spread of built share (the 2.6 km patches'
 //                   quantiles), scaled to the Built-up setting; farmland goes where crops grow, near people
@@ -22,7 +24,7 @@ const K = () => window.ComposerConst;
 const PRI = () => window.EARTH_PRIORS || null;
 const DW = 1024, DH = 512, RW = 2048, RH = 1024, MAXR = 48;
 // the settings that move the cities, roads and shares (the CPU fields); the rest only change how they're drawn
-const SHAPE = ['civBuilt', 'civFarm', 'civCities', 'civZipf', 'civCitySize', 'civCluster', 'civClimate', 'civCoast', 'civTowns', 'civRoads', 'civRoadReach', 'civRings', 'civRingSize'];
+const SHAPE = ['civBuilt', 'civFarm', 'civCities', 'civZipf', 'civCitySize', 'civCluster', 'civClimate', 'civCoast', 'civRivers', 'rivers', 'civTowns', 'civRoads', 'civRoadReach', 'civRings', 'civRingSize'];
 
 // ---------- small helpers ----------
 function rng32(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -73,7 +75,8 @@ function civFields(c, doc, L, F) {
   const P = PG.planetOf(doc, L), E = PRI();
   if (!P || !F || !E || !E.civ) return null;
   // a painted land guide makes the planet's fields per frame: the civilisation follows the settings, not every stroke
-  const key = String(F.key).replace(/#g\d+$/, '#g') + '|' + JSON.stringify(SHAPE.map(k => P[k]));
+  // and the rivers, once they are drawn (after the erosion)
+  const key = String(F.key).replace(/#g\d+$/, '#g') + '|' + JSON.stringify(SHAPE.map(k => P[k])) + '|' + (PG.riversOn(P, F) ? 'r' + (F.ero ? 'e' : '') : '-');
   c.civFields = c.civFields || new Map();
   const id = L.params.planet, old = c.civFields.get(id);
   if (old && old.key === key) return old;
@@ -122,14 +125,42 @@ function civFields(c, doc, L, F) {
   const nC = Math.round(P.civCities ?? 160), zipf = P.civZipf ?? 1, cl = P.civCluster ?? 1.5, csz = P.civCitySize ?? 1;
   const cum = new Float64Array(N); let tot = 0;
   for (let i = 0; i < N; i++) { tot += land[i] ? Math.pow(Math.max(sB[i], 0), cl) * area[i] : 0; cum[i] = tot; }
+  // river sites: every drawn river's stretch from a cell toward its receiver, weighted by the land's suitability there
+  // and the river's size (half width, about the square root of its discharge); three times at a confluence (a second
+  // tributary at least a quarter of the river) and at a mouth, where Earth's river cities gather
+  const onR = clamp(P.civRivers ?? 0, 0, 1), RG = onR > 0 && tot > 0 ? PG.riverGeom(c, doc, L.params.planet, F) : null;
+  let rSites = null, rCum = null, rTot = 0;
+  if (RG) {
+    const {D, rd, g} = RG, minHw = 0.15 / RG.R;   // rivers at least 300 m wide, as Earth's: none of the brooks
+    rSites = []; const w = [];
+    const suitAt = (k) => { const [u, v] = uvOf([g.pos[k * 3], g.pos[k * 3 + 1], g.pos[k * 3 + 2]]); const i = Math.min(EH - 1, Math.floor(v * EH)) * EW + Math.min(EW - 1, Math.floor(u * EW)); return land[i] ? Math.pow(Math.max(sB[i], 0), cl) : 0; };
+    for (let k = 0; k < g.N; k++) {
+      const r = D.recv[k]; if (r < 0 || D.outlet[k] || rd.hw[k] < minHw) continue;
+      const u1 = rd.segB[k * 4], conf = u1 >= 0 && rd.flow[u1] > 0.25 * rd.flow[k], mouth = !!D.outlet[r];
+      const s = suitAt(k) * rd.hw[k] * (conf || mouth ? 3 : 1);
+      if (s > 0) { rSites.push([k, conf, mouth]); w.push(s); }
+    }
+    rCum = new Float64Array(w.length); for (let i = 0; i < w.length; i++) { rTot += w[i]; rCum[i] = rTot; }
+  }
+  const inLake = (p) => { if (!RG) return false; const k = RG.g.nearest(p[0], p[1], p[2]); return RG.rd.level[k] > RG.D.h[k] + 1e-9; };
+  const landAt = (p) => { const [u, v] = uvOf(p); return land[Math.min(EH - 1, Math.floor(v * EH)) * EW + Math.min(EW - 1, Math.floor(u * EW))] === 1; };
   const cities = [];
   if (tot > 0 && (P.civBuilt ?? 0) > 0) for (let k = 0; k < nC; k++) {
     const size = Math.pow(k + 1, -zipf), rad = (0.55 * Math.sqrt(size) + 0.06) * csz * Math.PI / 180;   // the biggest about 0.6 degrees across its core
+    const river = rTot > 0 && rnd() < onR;   // (no draw without rivers: the cities are as before)
     for (let tries = 0; tries < 30; tries++) {
-      const r = rnd() * tot; let lo = 0, hi = N - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < r) lo = mid + 1; else hi = mid; }
-      const p = sph(((lo % EW) + rnd()) / EW, (Math.floor(lo / EW) + rnd()) / EH);
+      let p;
+      if (river) {
+        const r = rnd() * rTot; let lo = 0, hi = rCum.length - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (rCum[mid] < r) lo = mid + 1; else hi = mid; }
+        const [ck, conf, mouth] = rSites[lo];
+        p = RG.onRiver(ck, conf ? rnd() * 0.12 : mouth ? 0.2 + rnd() * 0.5 : 0.1 + rnd() * 0.8);
+        if (!p || !landAt(p) || inLake(p)) continue;
+      } else {
+        const r = rnd() * tot; let lo = 0, hi = N - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < r) lo = mid + 1; else hi = mid; }
+        p = sph(((lo % EW) + rnd()) / EW, (Math.floor(lo / EW) + rnd()) / EH);
+      }
       if (cities.some(q => arc(p, q.p) < (q.rad + rad) * 1.3)) continue;
-      cities.push({p, size, rad}); break;
+      cities.push({p, size, rad, river}); break;
     }
   }
   // ---- density on the 1024 x 512 grid: the cities' irregular blobs plus towns over the good land ----
@@ -237,7 +268,7 @@ function civFields(c, doc, L, F) {
   c.free(Z.D); c.free(Z.R);
   Z.D = c.tex(DW, DH, 'rgba32f', Dd); Z.R = c.tex(RW, RH, 'rgba8', Rd);
   let sb = 0, sf = 0; for (const i of idx) { sb += built[i] * aD[i]; sf += farm[i] * aD[i]; }
-  Object.assign(Z, {key, ringA, ringB, nR, stats: {built: wL ? sb / wL : 0, farm: wL ? sf / wL : 0, cities: cities.length, roads: edges.length, rings: nR, ms: Math.round(performance.now() - t0)}});
+  Object.assign(Z, {key, ringA, ringB, nR, cities, stats: {built: wL ? sb / wL : 0, farm: wL ? sf / wL : 0, cities: cities.length, riverCities: cities.filter(q => q.river).length, roads: edges.length, rings: nR, ms: Math.round(performance.now() - t0)}});
   c.civFields.set(id, Z);
   return Z;
 }
@@ -252,7 +283,7 @@ function civTables(c) {
 }
 
 // ---------- the layer (GPU) ----------
-const CIV = PG.COMMON + `
+const CIV = PG.COMMON + PG.RIVERS + `
 uniform vec3 uSeedOff;
 uniform sampler2D uCivD, uCivR, uCivBT, uCivCT; uniform vec3 uCovT, uCovH;
 uniform float uCivGlow, uCivWhite, uCivHalo, uCivRoadLight, uCivScale, uCivDark, uCivFarmVivid, uCivRingGaps, uVivid, uBright;
@@ -268,6 +299,9 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
   float h = a.a, e = elevOfH( h ), aa = max( fwidth( h ) * 0.75, 1e-6 );
   float land = uFluid > 0.5 ? smoothstep( uFluidH - aa, uFluidH + aa, h ) : 1.0;
   if( abs( b.a - 4.0 ) < 0.5 ) land = 0.0;   // ice
+  // rivers and lakes (the Ocean's own): the city stops at the bank
+  float aaE = max( fwidth( e ) * 0.75, 1e-6 ), px = max( length( dFdx( P ) ), length( dFdy( P ) ) );
+  if( uRivOn > 0.5 && land > 0.0 ) { float lv; land *= 1.0 - max( riverWater( P, px ), lakeWater( P, e, aaE, lv ) ); }
   vec4 D = texture( uCivD, uv ); float road = texture( uCivR, uv ).r;
   float s = D.r, f = D.g;
   vec4 cl = texture( uClim, uv ); float T = cl.r + uLapse * max( e, 0.0 ) * uPeakKm, rh = cl.g; vec2 tc = ctab( T, rh );
@@ -348,6 +382,7 @@ G.planetCiv = {
     c.u1f('uCivScale', P.civScale ?? 1); c.u1f('uCivDark', P.civDark ?? 0); c.u1f('uCivFarmVivid', P.civFarmVivid ?? 1); c.u1f('uCivRingGaps', P.civRingGaps ?? 0.5);
     c.u1f('uVivid', P.vivid ?? 1.5); c.u1f('uBright', P.brightness ?? 0.15);
     c.u3f('uLightA', hex3(P.civLight || '#ffb35c')); c.u3f('uLightB', hex3(P.civLight2 || '#e6edff'));
+    PG.riverUniforms(c, P, L.params.planet, st.F);
     c.gl.uniform4fv(c.L('uRingA[0]'), Z.ringA); c.gl.uniform4fv(c.L('uRingB[0]'), Z.ringB); c.u1i('uRingN', Z.nR);
   },
   specs: () => [{t: 'btn', l: '🏙 Edit civilisation…', fn: (l) => open(l.params.planet)},

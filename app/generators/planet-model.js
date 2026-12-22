@@ -51,7 +51,7 @@ function defaults() {
 const EC = () => (E && E.civ) || {builtShare: 0.034, cropShare: 0.12};
 function civDefaults() {
   return {
-    civPreset: 'Earth today', civBuilt: EC().builtShare, civFarm: EC().cropShare, civCities: 160, civZipf: 1, civCitySize: 1, civCluster: 1.5, civClimate: 1, civCoast: 1,
+    civPreset: 'Earth today', civBuilt: EC().builtShare, civFarm: EC().cropShare, civCities: 160, civZipf: 1, civCitySize: 1, civCluster: 1.5, civClimate: 1, civCoast: 1, civRivers: 0.5,
     civTowns: 0.5, civRoads: 1, civRoadReach: 10, civRings: 0, civRingSize: 1, civRingGaps: 0.5,
     civGlow: 0.6, civLight: '#ffb35c', civLight2: '#e6edff', civWhite: 0.25, civHalo: 0.35, civRoadLight: 0.5, civScale: 1, civDark: 0, civFarmVivid: 1,
   };
@@ -72,7 +72,7 @@ const COLOUR_ONLY = new Set(['preset', 'view', 'vivid', 'brightness', 'fluidGrad
   'life', 'vegDensity', 'vegHue', 'vegSat', 'vegBright', 'patchiness', 'realism', 'polarIce', 'iceLine', 'seaIce', 'seaIceT', 'iceColor', 'iceRough', 'iceEdge',
   'gradient', 'basinGradient', 'soilHue', 'soilSat', 'soilBright', 'landRough', 'basinRough', 'earthDetail', 'detailScale', 'craters', 'craterScale', 'craterDepth', 'deepAt', 'flatten',
   // the civilisation has fields of its own (civ.js), worked out from these fields
-  'civPreset', 'civBuilt', 'civFarm', 'civCities', 'civZipf', 'civCitySize', 'civCluster', 'civClimate', 'civCoast', 'civTowns', 'civRoads', 'civRoadReach', 'civRings', 'civRingSize', 'civRingGaps',
+  'civPreset', 'civBuilt', 'civFarm', 'civCities', 'civZipf', 'civCitySize', 'civCluster', 'civClimate', 'civCoast', 'civRivers', 'civTowns', 'civRoads', 'civRoadReach', 'civRings', 'civRingSize', 'civRingGaps',
   'civGlow', 'civLight', 'civLight2', 'civWhite', 'civHalo', 'civRoadLight', 'civScale', 'civDark', 'civFarmVivid']);
 
 // ---------- presets ----------

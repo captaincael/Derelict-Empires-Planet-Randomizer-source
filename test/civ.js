@@ -50,6 +50,40 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     check(em > 0.001, `the lights reach the emissive map (${(em * 100).toFixed(2)}% of it lit)`);
     await shot("civ-earth");
 
+    // cities on rivers: once the erosion is in, the rivers are drawn and a share of the cities sits on them
+    await page.waitForFunction(() => { window.LAYERS.flush(); return !window.PLANET_GPU.erosionPending(); }, null, { timeout: 30000, polling: 100 });
+    const rv = await page.evaluate(() => {
+      const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], P = d.planets[id], G = window.PLANET_GPU, K = window.ComposerConst;
+      const F = c.planetFields.get(id), Z = c.civFields.get(id), RG = G.riverGeom(c, d, id, F);
+      const near = Z.cities.map((q) => RG.dist(q.p).d * RG.R), on = Z.cities.filter((q) => q.river);
+      const med = (a) => { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; };
+      // the shader's own river at the cities, and its warp at random points against the CPU's (riverWarp)
+      const pts = on.map((q) => q.p); let s = 7; const rnd = () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0) / 4294967296;
+      while (pts.length < 2048) { const z = rnd() * 2 - 1, a = rnd() * 2 * Math.PI, r = Math.sqrt(1 - z * z); pts.push([r * Math.cos(a), z, r * Math.sin(a)]); }
+      const W = 64, H = 32, data = new Float32Array(W * H * 4); pts.forEach((p, i) => data.set([p[0], p[1], p[2], 1], i * 4));
+      const src = c.tex(W, H, 'rgba32f', data, { nearest: true }), dst = c.tex(W, H, 'rgba32f', null, { nearest: true });
+      c.use(c.prog('test:rivers', K.HEAD + K.NOISE + G.RIVERS + `
+uniform sampler2D uPts; out vec4 o;
+void main() { vec3 P = normalize( texelFetch( uPts, ivec2( gl_FragCoord.xy ), 0 ).xyz ); float s = 1.2 / float( uIcoN ); vec3 q = P / s + uRivSeed;
+  vec3 Pw = normalize( P + 0.6 * s * vec3( rivFbm( q ), rivFbm( q + vec3( 3.7, 1.1, 5.9 ) ), rivFbm( q + vec3( 8.2, 6.4, 2.6 ) ) ) );
+  o = vec4( ( Pw - P ) * 1000.0, riverWater( P, 1e-7 ) ); }`));
+      G.riverUniforms(c, P, id, F); c.sampler('uPts', src);
+      c.draw([dst], W, H, { fullW: W, fullH: H, offY: 0 });
+      const out = c.readFloat(dst, 0, 0, W, H); c.free(src); c.free(dst);
+      const rs = { u: K.seedOf(P.seed ?? 1) }; { const v = K.seedOf((P.seed ?? 1) + 311); rs.off = [(v & 1023) / 10.24, ((v >>> 10) & 1023) / 10.24, ((v >>> 20) & 1023) / 10.24]; }
+      let warpErr = 0, inRiver = 0;
+      pts.forEach((p, i) => { const w = G.riverWarp(p, rs, 128); for (let j = 0; j < 3; j++) warpErr = Math.max(warpErr, Math.abs((w[j] - p[j]) * 1000 - out[i * 4 + j]) / 1000 * RG.R);
+        if (i < on.length && out[i * 4 + 3] > 0.5) inRiver++; });
+      return { cities: Z.cities.length, onRiver: on.length, onMed: med(on.map((q) => RG.dist(q.p).d * RG.R)), offMed: med(Z.cities.filter((q) => !q.river).map((q) => RG.dist(q.p).d * RG.R)),
+        within3: near.filter((v) => v < 3).length / near.length, warpErr, inRiver, big: Z.cities.slice(0, 10).filter((q) => q.river).length };
+    });
+    console.log(`    ${rv.onRiver} of ${rv.cities} cities on rivers (median ${(rv.onMed * 1000).toFixed(0)} m from the drawn centre line; the others ${rv.offMed.toFixed(0)} km); ${(rv.within3 * 100).toFixed(0)}% of cities within 3 km of a river; ${rv.big} of the 10 biggest; CPU warp vs shader ${(rv.warpErr * 1000).toFixed(1)} m`);
+    check(rv.onRiver > rv.cities * 0.35 && rv.onRiver < rv.cities * 0.65, `On rivers 0.5: about half the cities on a river (${rv.onRiver} of ${rv.cities})`);
+    check(rv.warpErr < 0.05 && rv.inRiver === rv.onRiver, `the river cities sit in the river the shader draws (${rv.inRiver} of ${rv.onRiver}; the CPU's warp within ${(rv.warpErr * 1000).toFixed(1)} m of the shader's)`);
+    check(rv.within3 > 0.4, `${(rv.within3 * 100).toFixed(0)}% of cities within 3 km of a river (Earth: over half its people, of any river or lake)`);
+    const r0 = await page.evaluate(() => { const L = window.LAYERS, d = L.doc, id = Object.keys(d.planets)[0]; d.planets[id].civRivers = 0; L.planet.requestCompose(0); L.flush(); const s = window.CIV.stats(L.composer, id); d.planets[id].civRivers = 0.5; L.planet.requestCompose(0); return s; });
+    check(r0.riverCities === 0 && r0.cities === rv.cities, "On rivers 0: the cities placed as before rivers");
+
     s = await preset("Ecumenopolis");
     check(s.built > 0.95 && s.farm < 0.01, `Ecumenopolis: ${(s.built * 100).toFixed(1)}% of land built`);
     await shot("civ-ecumenopolis");
