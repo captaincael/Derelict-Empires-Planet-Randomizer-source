@@ -155,7 +155,7 @@ const TABS = [
     R('soilBright', 'Soil brightness', -0.5, 0.5, 0.01), R('landRough', 'Land roughness', 0, 1, 0.01), R('basinRough', 'Basin roughness', 0, 1, 0.01),
   ]],
 ];
-const VIEW_OPTS = [['result', 'Result'], ['elevation', 'Elevation'], ['continents', 'Continents'], ['plates', 'Plates'], ['temperature', 'Temperature'], ['humidity', 'Humidity'], ['cover', 'Land cover'], ['civ', 'Civilisation']];
+const VIEW_OPTS = [['result', 'Result'], ['elevation', 'Elevation'], ['continents', 'Continents'], ['plates', 'Plates'], ['temperature', 'Temperature'], ['humidity', 'Humidity'], ['cover', 'Land cover'], ['civ', 'Civilisation'], ['rivers', 'Rivers']];
 // settings that show or hide others: the tab is drawn again when they change
 const STRUCT = new Set(['plateaus', 'craters', 'civRoads', 'civRings']);
 

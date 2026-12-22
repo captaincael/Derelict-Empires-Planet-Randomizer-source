@@ -71,8 +71,41 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     const back = await measure(128);
     check(back.sum === a.sum, "the same seed gives the same cells");
 
+    // ---- drainage: every land cell reaches the sea; lakes and the biggest basins, by share of the land ----
+    const dr = await page.evaluate(() => {
+      const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], t0 = performance.now();
+      const D = window.PLANET_GPU.drainage(c, d, id, 128), ms = performance.now() - t0, g = D.cells.grid;
+      let land = 0, lake = 0, lost = 0; const basins = new Map();
+      for (let k = 0; k < g.N; k++) { if (D.outlet[k]) continue; land += g.area[k]; if (D.level[k] - D.cells.E[k * 4] > 0.0005) lake += g.area[k]; if (!D.outlet[D.basin[k]]) lost++; basins.set(D.basin[k], (basins.get(D.basin[k]) || 0) + g.area[k]); }
+      const top = [...basins.values()].sort((a, b) => b - a).slice(0, 5).map((a) => a / land);
+      // rivers by the cells upstream at their mouths (Earth: about 100 rivers drain more than 100,000 km², 0.07% of the sphere)
+      const mean = 4 * Math.PI / g.N; let mouths = 0;
+      for (let k = 0; k < g.N; k++) if (!D.outlet[k] && D.recv[k] >= 0 && D.outlet[D.recv[k]] && D.flow[k] > 0.0007 * 4 * Math.PI) mouths++;
+      return { ms, lost, lake: lake / land, top, mouths, again: window.PLANET_GPU.drainage(c, d, id, 128) === D };
+    });
+    console.log(`    drainage in ${dr.ms.toFixed(0)} ms; lakes ${(dr.lake * 100).toFixed(1)}% of the land; biggest basins ${dr.top.map((v) => (v * 100).toFixed(1) + "%").join(", ")}; ${dr.mouths} rivers over 0.07% of the sphere`);
+    check(dr.lost === 0, "every land cell drains to the sea");
+    check(dr.again, "the drainage is cached with the cells");
+    check(dr.lake < 0.2, `lakes cover ${(dr.lake * 100).toFixed(1)}% of the land`);
+    // the Rivers view
+    await setP({ view: "rivers" });
+    const blue = await page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, W = c.docW, H = c.docH, A = c.readFloat(c.acc[0], 0, 0, W, H); let b = 0, n = 0;
+      for (let i = 0; i < W * H; i += 7) { n++; const r = A[i * 4], g = A[i * 4 + 1], bl = A[i * 4 + 2]; if (bl > 0.6 && bl > r + 0.3) b++; } return b / n; });
+    check(blue > 0.003 && blue < 0.2, `the Rivers view draws rivers and lakes on ${(blue * 100).toFixed(2)}% of the map`);
+    const shotDir = process.argv[2];
+    if (shotDir) {
+      fs.mkdirSync(shotDir, { recursive: true });
+      const png = await page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, W = c.docW, H = c.docH, A = c.readFloat(c.acc[0], 0, 0, W, H);
+        const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d"), im = x.createImageData(W, H);
+        for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) { const s = ((H - 1 - y) * W + i) * 4, o = (y * W + i) * 4; for (let ch = 0; ch < 3; ch++) im.data[o + ch] = Math.round(Math.pow(Math.min(1, Math.max(0, A[s + ch])), 1 / 2.2) * 255); im.data[o + 3] = 255; }
+        x.putImageData(im, 0, 0); return cv.toDataURL("image/png"); });
+      if (png && png.startsWith("data:")) fs.writeFileSync(path.join(shotDir, "rivers-map.png"), Buffer.from(png.slice(png.indexOf(",") + 1), "base64"));
+      await page.screenshot({ path: path.join(shotDir, "rivers-window.png") });
+    }
+    await setP({ view: "result" });
+
     // the land guide: paint land in open ocean, and the cells there rise
-    const seaUV = await page.evaluate(() => {
+    const seaUV = await page.evaluate(() => { window.LAYERS.flush();
       const w = 256, h = 128, r = window.LAYERS.regions(w);
       for (let y = 40; y < 88; y++) for (let x = 0; x < w; x++) {
         let ok = true;

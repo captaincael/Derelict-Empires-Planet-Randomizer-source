@@ -15,7 +15,7 @@ if (!TB || !M) { console.error('planet-gpu.js needs topobathy.js and planet-mode
 const K = () => window.ComposerConst;
 const EW = 512, EH = 256, CW = 256, CH = 128;
 const FLUIDS = {none: 0, liquid: 1, ice: 2, lava: 3};
-const VIEWS = {result: 0, elevation: 1, continents: 2, plates: 3, temperature: 4, humidity: 5, cover: 6, civ: 7};
+const VIEWS = {result: 0, elevation: 1, continents: 2, plates: 3, temperature: 4, humidity: 5, cover: 6, civ: 7, rivers: 8};
 
 // ---------- the settings a layer reads ----------
 const planetOf = (doc, L) => (doc && doc.planets && L.params && doc.planets[L.params.planet]) || null;
@@ -121,8 +121,9 @@ float earthDetail( vec3 P ) {
   return exPlane( q.yz, 11 ) * w.x + exPlane( q.zx, 23 ) * w.y + exPlane( q.xy, 37 ) * w.z; }
 `;
 
-const TERRAIN = TB.LIB + TB.ELEV + HYPSO + COMMON + DETAIL + `
+const TERRAIN = TB.LIB + TB.ELEV + HYPSO + COMMON + DETAIL + window.ICOGRID.glsl() + `
 uniform float uDetail, uCraters, uCrScale, uLandRough, uBasinRough;
+uniform sampler2D uRiv;   // the Rivers view: drainage over the cells (riverTex)
 uniform int uGN2; uniform float uGP2[8]; uniform vec3 uGC2[8];
 vec3 basinGrad( float v ) {
   if( uGN2 < 1 ) return vec3( v ); if( v <= uGP2[0] ) return uGC2[0];
@@ -154,6 +155,14 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
     col = ramp( ( t + 40.0 ) / 80.0, vec3( 0.2, 0.1, 0.5 ), vec3( 0.3, 0.55, 1.0 ), vec3( 0.95 ), vec3( 0.95, 0.75, 0.2 ), vec3( 0.8, 0.1, 0.05 ) );
     if( abs( t ) < 0.6 ) col = vec3( 0.0 ); }
   if( uPView == 5 ) col = ramp( texture( uClim, uv ).g, vec3( 0.55, 0.3, 0.1 ), vec3( 0.85, 0.7, 0.35 ), vec3( 0.5, 0.75, 0.3 ), vec3( 0.15, 0.55, 0.45 ), vec3( 0.1, 0.25, 0.7 ) );
+  // rivers: the land in grey by height, the sea dark; channels where more than about 30 cells drain through, wider and
+  // brighter as the flow grows; lakes (filled depressions) pale blue
+  if( uPView == 8 ) { vec4 r = icoSample( uRiv, P );
+    float land = uFluid > 0.5 ? smoothstep( uFluidE - aa, uFluidE + aa, e ) : step( 0.0, e );   // the pixel's own coast, not the cells'
+    col = mix( vec3( 0.06, 0.1, 0.18 ), vec3( 0.3 + 0.55 * clamp( e, 0.0, 1.0 ) ), land );
+    float lake = smoothstep( 0.0005, 0.004, r.y ) * land, riv = smoothstep( 1.3, 2.2, r.x ) * land;
+    col = mix( col, vec3( 0.55, 0.8, 0.95 ), lake );
+    col = mix( col, mix( vec3( 0.1, 0.35, 0.95 ), vec3( 0.0, 0.2, 0.75 ), smoothstep( 2.5, 4.0, r.x ) ), riv ); }
   m = Mat( col, h, ro, 0.0, vec3( 0.0 ), 0.0 ); }`;
 
 const COVER = COMMON + `
@@ -485,6 +494,35 @@ function cells(c, doc, id, n = 128) {
   return out;
 }
 
+// ---------- drainage (drainage.js) on those cells ----------
+// Where water goes on the planet: the sea takes it away (on a dry world, the basins below the datum do); depressions
+// fill to their spill height as lakes. Rain is even for now (the climate's rainfall comes later). Cached with the
+// cells. The view's texture over the cells: log10 of the cells upstream (the cell's own included), lake depth (e),
+// 1 for the sea, the cell's height.
+function drainage(c, doc, id, n = 128) {
+  const cl = cells(c, doc, id, n), D = window.DRAINAGE;
+  if (!cl || !D) return null;
+  if (cl.drain) return cl.drain;
+  const P = doc.planets[id], g = cl.grid, h = new Float64Array(g.N), fe = P.fluid === 'none' ? 0 : fluidE(P);
+  for (let k = 0; k < g.N; k++) h[k] = cl.E[k * 4];
+  const d = D.drain(g, h, {sea: fe});
+  d.cells = cl; d.seaE = fe;
+  return (cl.drain = d);
+}
+function riverTex(c, doc, id) {
+  const d = drainage(c, doc, id);
+  if (!d) return null;
+  if (d.tex) return d.tex;
+  const g = d.cells.grid, IG = window.ICOGRID, mean = 4 * Math.PI / g.N, f = new Float32Array(g.N * 4);
+  for (let k = 0; k < g.N; k++) f.set([Math.log10(d.flow[k] / mean), d.level[k] - d.cells.E[k * 4], d.outlet[k], d.cells.E[k * 4]], k * 4);
+  // freed with the planet's other textures: keep one per planet
+  c.planetRiv = c.planetRiv || new Map();
+  const old = c.planetRiv.get(id); if (old) c.free(old);
+  d.tex = c.tex(IG.TEX_W, IG.texRows(g.N), 'rgba32f', IG.texData(g, f, 4), {nearest: true});
+  c.planetRiv.set(id, d.tex);
+  return d.tex;
+}
+
 // ---------- binding ----------
 function common(c, doc, L, F) {
   const P = planetOf(doc, L);
@@ -510,6 +548,8 @@ const BINDS = {
     c.u1f('crDensity', 0.5); c.u1f('crDepth', P.craterDepth ?? 0.6); c.u1f('crRim', (P.craterDepth ?? 0.6) * 0.5);
     c.u1f('uMountLine', P.mountainLine ?? 0.45); c.u1f('uLandRough', P.landRough ?? 0.85); c.u1f('uBasinRough', P.basinRough ?? 0.85);
     c.gradient(P.gradient); c.gradient(P.basinGradient, '2');
+    const rv = P.view === 'rivers' && c.planetRiv && c.planetRiv.get(L.params.planet), dr = rv && drainage(c, doc, L.params.planet);
+    c.sampler('uRiv', rv || c.zero); c.u1i('uIcoN', dr ? dr.cells.n : 1);
   },
   planetCover(c, doc, L, F) {
     const P = common(c, doc, L, F), T = tables(c);
@@ -553,7 +593,11 @@ const TYPES = {
 for (const [k, t] of Object.entries(TYPES)) {
   G[k] = {
     label: t.label, icon: t.icon, hidden: true, guide: !!t.guide, planet: true,
-    glsl: t.glsl, prepare: (c, doc, L) => fields(c, doc, L),
+    glsl: t.glsl,
+    prepare: (c, doc, L) => {   // the Rivers view's drainage is worked out here, before the layer's program is bound
+      const F = fields(c, doc, L), P = planetOf(doc, L);
+      if (F && k === 'planetTerrain' && P && P.view === 'rivers') riverTex(c, doc, L.params.planet);
+      return F; },
     bind: (c, doc, L, F) => { if (F) BINDS[k](c, doc, L, F); else c.u1f('uOpacity', 0); },   // no settings: the layer changes nothing
     specs: (H, l) => [editRow(H), {t: 'n', l: 'Every setting of the planet is in its menu. This layer\'s blend, opacity, mask and region work as on any layer.'}],
     defaults: () => ({}),
@@ -589,5 +633,5 @@ function stats(c, doc, id) {
 }
 
 if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)
-window.PLANET_GPU = {ORDER, makeGroup, stats, fields, cells, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
+window.PLANET_GPU = {ORDER, makeGroup, stats, fields, cells, drainage, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
 })();
