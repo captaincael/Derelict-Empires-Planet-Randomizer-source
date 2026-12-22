@@ -39,10 +39,19 @@ float hypso( float e ) {
   vec3 t = texture( uLut, vec2( clamp( abs( e ), 0.0, 1.0 ) * 255.0 / 256.0 + 0.5 / 256.0, 0.5 ) ).rgb;
   return mix( e, e >= 0.0 ? mix( t.r, t.b, gMtn ) : -t.g, uHypso ); }
 `;
+// erosion (erosion.js, worked out on the icosahedral grid): a height change per cell, added to the land wherever the
+// elevation is drawn (the fields' map, the Terrain layer at any export size). Land stays above the sea's level, so the
+// coastline doesn't move; the sea floor is left as it is.
+const ERO = window.ICOGRID.glsl() + `
+uniform sampler2D uEro; uniform float uEroOn, uEroSea;
+float eroded( vec3 P, float e ) {
+  if( uEroOn < 0.5 || e < uEroSea ) return e;
+  return max( e + icoSample( uEro, P ).r, uEroSea + 1e-4 ); }
+`;
 const E_FS = `
 out vec4 o;
 void main() { vec2 uv = mapUV(); vec3 P = sphereP( uv ); Plates pl = plates( P ); float cs = topoCs( uv, P, pl ); float e0 = topoElev( P, pl, cs );
-  o = vec4( hypso( e0 ), cs, e0, gMtn ); }`;
+  o = vec4( eroded( P, hypso( e0 ) ), cs, e0, gMtn ); }`;
 const WET_FS = `
 uniform sampler2D uE; uniform float uFluidE, uFluidOn; out vec4 o;
 void main() { float e = texture( uE, mapUV() ).r; float w = uFluidOn > 0.5 ? smoothstep( uFluidE + 0.01, uFluidE - 0.01, e ) : 0.0; o = vec4( w, w, w, 1.0 ); }`;
@@ -121,7 +130,7 @@ float earthDetail( vec3 P ) {
   return exPlane( q.yz, 11 ) * w.x + exPlane( q.zx, 23 ) * w.y + exPlane( q.xy, 37 ) * w.z; }
 `;
 
-const TERRAIN = TB.LIB + TB.ELEV + HYPSO + COMMON + DETAIL + window.ICOGRID.glsl() + `
+const TERRAIN = TB.LIB + TB.ELEV + HYPSO + COMMON + DETAIL + ERO + `
 uniform float uDetail, uCraters, uCrScale, uLandRough, uBasinRough;
 uniform sampler2D uRiv;   // the Rivers view: drainage over the cells (riverTex)
 uniform int uGN2; uniform float uGP2[8]; uniform vec3 uGC2[8];
@@ -135,7 +144,7 @@ vec3 ramp( float t, vec3 a, vec3 b, vec3 c, vec3 d, vec3 e ) { t = clamp( t, 0.0
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   Plates pl = plates( P );
   float cs = topoCs( uv, P, pl );
-  float e = hypso( topoElev( P, pl, cs ) );
+  float e = eroded( P, hypso( topoElev( P, pl, cs ) ) );
   // Earth's relief: more of it in high ground, a little on the plains and the seabed
   // mountain ground is rugged whatever its height (GMBA's mountains are defined by ruggedness)
   if( uDetail > 0.0 ) e += uDetail * earthDetail( P ) * ( e > 0.0 ? 0.05 + 0.3 * max( smoothstep( 0.04, 0.5, e ), 0.6 * gMtn * smoothstep( 0.0, 0.03, e ) ) : 0.03 );
@@ -294,11 +303,15 @@ function tables(c) {
 const ELEV_KEYS = ['seed', 'plates', 'plateSpeed', 'landFraction', 'continentScale', 'continentWarp', 'coastRoughness', 'plateInfluence', 'plateWarp', 'tectonics',
   'lowlands', 'uplift', 'hills', 'hillScale', 'mountains', 'mountainWidth', 'ranges', 'rifts', 'plateaus', 'plateauSteps', 'shelfWidth', 'shelfDepth', 'slopeWidth',
   'abyssDepth', 'abyssHills', 'ridges', 'trenches', 'seamounts'];
-const progE = c => c.prog('planet:E', K().HEAD + K().NOISE + TB.LIB + TB.ELEV + HYPSO + E_FS);
-function elevDraw(c, EP, st, guideL, lut, hyp, W, H, t) {   // EP: elevParams(P) (tectonics applied once)
+const progE = c => c.prog('planet:E', K().HEAD + K().NOISE + TB.LIB + TB.ELEV + HYPSO + ERO + E_FS);
+function eroUniforms(c, ero) {
+  c.sampler('uEro', ero ? ero.tex : c.zero); c.u1f('uEroOn', ero ? 1 : 0); c.u1f('uEroSea', ero ? ero.sea : 0); c.u1i('uIcoN', ero ? ero.n : 1);
+}
+function elevDraw(c, EP, st, guideL, lut, hyp, W, H, t, ero) {   // EP: elevParams(P) (tectonics applied once); ero: erosionFor's
   c.use(progE(c));
   TB.elevUniforms(c, EP, st, guideL);
   c.sampler('uLut', lut || c.zero); c.u1f('uHypso', hyp);
+  eroUniforms(c, ero);
   c.draw([t], W, H, {fullW: W, fullH: H, offY: 0});
 }
 // The hypsometry: this planet's elevations (unguided, 256 x 128) -> Earth's at the same area quantile, lowland and
@@ -420,13 +433,14 @@ function fields(c, doc, L) {
   const fk = JSON.stringify(Object.keys(P).filter(k => !M.COLOUR_ONLY.has(k)).sort().map(k => [k, P[k]])) + (guide ? '#g' + (c.frame | 0) : '');
   c.planetFields = c.planetFields || new Map();
   const old = c.planetFields.get(id);
-  if (old && old.key === fk) return old;
+  if (old && old.key === fk && !(c.syncPlanet && old.eroMissing)) return old;   // an export doesn't go without the erosion
   const EP = elevParams(P), st = TB.thresholds(c, EP), hl = hypsoLut(c, EP, st), lut = hl.tex;
   EP.rangeGate = hl.gate;
   const F = old || {E: c.tex(EW, EH, 'rgba32f', null), wet: c.tex(CW, CH, 'rgba16f', null), O1: c.tex(CW, CH, 'rgba16f', null), O2: c.tex(CW, CH, 'rgba16f', null),
     tmp: c.tex(CW, CH, 'rgba16f', null), C: c.tex(CW, CH, 'rgba32f', null), curA: null, curB: null};
-  elevDraw(c, EP, st, tl, lut, P.hypsometry ?? 0.6, EW, EH, F.E);
-  F.gate = hl.gate;
+  F.gate = hl.gate; F.st = st; F.lut = lut;
+  F.ero = erosionFor(c, id, P, F, tl, fk); F.eroMissing = P.erosion > 0 && !F.ero;
+  elevDraw(c, EP, st, tl, lut, P.hypsometry ?? 0.6, EW, EH, F.E, F.ero);
   c.use(c.prog('planet:wet', K().HEAD + WET_FS));
   c.sampler('uE', F.E); c.u1f('uFluidE', fluidE(P)); c.u1f('uFluidOn', P.fluid === 'none' ? 0 : 1);
   c.draw([F.wet], CW, CH, {fullW: CW, fullH: CH, offY: 0});
@@ -472,16 +486,21 @@ function cellPosTex(c, g) {
   c.icoPos.set(g.n, t);
   return t;
 }
-// the planet id's elevation on a grid of 10 n^2 + 2 cells: {n, grid, E} with E 4 floats per cell, as above
+// the planet id's elevation on a grid of 10 n^2 + 2 cells: {n, grid, E} with E 4 floats per cell, as above (before
+// erosion: erosion starts from it)
 function cells(c, doc, id, n = 128) {
-  const IG = window.ICOGRID, tl = terrainOf(doc, id);
-  if (!IG || !tl) return null;
+  const tl = terrainOf(doc, id);
+  if (!window.ICOGRID || !tl) return null;
   const F = fields(c, doc, tl);
-  if (!F) return null;
+  return F ? cellsFor(c, planetOf(doc, tl), F, tl, F.key, n) : null;
+}
+// fk: the fields' key (F.key once fields() is done; fields() calls this before it is)
+function cellsFor(c, P, F, tl, fk, n) {
+  const IG = window.ICOGRID;
   F.cellE = F.cellE || new Map();
-  const key = F.key + '|' + n;
+  const key = fk + '|' + n;
   if (F.cellE.has(n) && F.cellE.get(n).key === key) return F.cellE.get(n);
-  const P = planetOf(doc, tl), g = IG.build(n), W = IG.TEX_W, H = IG.texRows(g.N);
+  const g = IG.build(n), W = IG.TEX_W, H = IG.texRows(g.N);
   const t = c.tex(W, H, 'rgba32f', null, {nearest: true});
   c.use(c.prog('planet:cells', K().HEAD + K().NOISE + TB.LIB + TB.ELEV + HYPSO + CELL_FS));
   TB.elevUniforms(c, Object.assign(elevParams(P), {rangeGate: F.gate}), F.st, tl);
@@ -490,23 +509,83 @@ function cells(c, doc, id, n = 128) {
   c.draw([t], W, H, {fullW: W, fullH: H, offY: 0});
   const all = c.readFloat(t, 0, 0, W, H); c.free(t);
   const out = {key, n, grid: g, E: all.subarray(0, g.N * 4)};
-  F.cellE.clear(); F.cellE.set(n, out);
+  for (const [k, v] of F.cellE) if (!v.key.startsWith(fk + '|')) F.cellE.delete(k);   // other sizes of the same terrain stay
+  F.cellE.set(n, out);
   return out;
 }
+
+// ---------- erosion (erosion.js) on those cells ----------
+// The Erosion setting (0: none, as every planet before it) carves the land along its drainage. It runs in a worker
+// (erosion-worker.js, about 0.7 s at n = 128): until the result comes back the planet shows without it, then the
+// fields are redone with it. Exports (c.syncPlanet) work it out at once. Results are kept per planet and key.
+const ERO_N = 128;
+const seaE = P => P.fluid === 'none' ? 0 : fluidE(P);
+let eroWorker, eroJob = 0;
+const eroDone = new Map();   // planet id -> {key, h, delta} from the worker
+const eroWait = new Map();   // planet id -> the key being worked out
+function worker() {
+  if (eroWorker !== undefined) return eroWorker;
+  try {
+    eroWorker = new Worker('erosion-worker.js');
+    eroWorker.onmessage = (ev) => {
+      const m = ev.data, id = m.planet;
+      if (eroWait.get(id) !== m.key) return;   // something newer was asked for
+      eroWait.delete(id);
+      if (m.error) { console.error('erosion: ' + m.error); return; }
+      eroDone.set(id, {key: m.key, h: m.h, delta: m.delta});
+      if (window.LAYERS && window.LAYERS._debug) { const c = window.LAYERS.composer, F = c && c.planetFields && c.planetFields.get(id); if (F) F.key = null; window.LAYERS._debug.requestCompose(0); }
+    };
+    eroWorker.onerror = (e) => { console.error('erosion worker: ' + (e.message || e)); eroWorker = null; eroWait.clear(); };
+  } catch (e) { eroWorker = null; }
+  return eroWorker;
+}
+function erosionFor(c, id, P, F, tl, fk) {
+  const E = window.EROSION;
+  if (!(P.erosion > 0) || !E) { if (F.ero) c.free(F.ero.tex); return null; }
+  // the erosion's own key: the elevation's settings and the guide, not the frame (a painted guide's key changes
+  // every frame; the worker's result is matched by what it was worked out from)
+  const cl = cellsFor(c, P, F, tl, fk, ERO_N), g = cl.grid, sea = seaE(P);
+  const ek = fk.replace(/#g\d+$/, '') + (fk.includes('#g') ? '#g' + hashCells(cl.E) : '');
+  if (F.ero && F.ero.key === ek) return F.ero;
+  let r = eroDone.get(id);
+  if (!r || r.key !== ek) {
+    const w = !c.syncPlanet && worker();
+    if (w) {
+      if (eroWait.get(id) !== ek) {
+        const h = new Float64Array(g.N); for (let k = 0; k < g.N; k++) h[k] = cl.E[k * 4];
+        eroWait.set(id, ek);
+        w.postMessage({id: ++eroJob, planet: id, key: ek, n: ERO_N, h, sea, strength: P.erosion}, [h.buffer]);
+      }
+      if (F.ero) c.free(F.ero.tex);
+      return null;   // the planet without erosion until the worker is done
+    }
+    const h = new Float64Array(g.N); for (let k = 0; k < g.N; k++) h[k] = cl.E[k * 4];
+    const o = E.erode(g, h, {sea, strength: P.erosion});
+    r = {key: ek, h: o.h, delta: o.delta}; eroDone.set(id, r);
+  }
+  const IG = window.ICOGRID, f = new Float32Array(IG.TEX_W * IG.texRows(g.N) * 4);
+  for (let k = 0; k < g.N; k++) f[k * 4] = r.delta[k];
+  if (F.ero) c.free(F.ero.tex);
+  return {key: ek, n: ERO_N, sea, h: r.h, delta: r.delta, cl, tex: c.tex(IG.TEX_W, IG.texRows(g.N), 'rgba32f', f, {nearest: true})};
+}
+function hashCells(E) { let h = 2166136261; const u = new Uint32Array(E.buffer, E.byteOffset, E.length); for (let i = 0; i < u.length; i += 4) h = Math.imul(h ^ u[i], 16777619); return (h >>> 0).toString(36); }
+// is an erosion still being worked out (tests and exports wait for it)
+const erosionPending = () => eroWait.size > 0;
 
 // ---------- drainage (drainage.js) on those cells ----------
 // Where water goes on the planet: the sea takes it away (on a dry world, the basins below the datum do); depressions
 // fill to their spill height as lakes. Rain is even for now (the climate's rainfall comes later). Cached with the
 // cells. The view's texture over the cells: log10 of the cells upstream (the cell's own included), lake depth (e),
 // 1 for the sea, the cell's height.
-function drainage(c, doc, id, n = 128) {
+function drainage(c, doc, id, n = ERO_N) {
   const cl = cells(c, doc, id, n), D = window.DRAINAGE;
   if (!cl || !D) return null;
-  if (cl.drain) return cl.drain;
-  const P = doc.planets[id], g = cl.grid, h = new Float64Array(g.N), fe = P.fluid === 'none' ? 0 : fluidE(P);
-  for (let k = 0; k < g.N; k++) h[k] = cl.E[k * 4];
+  const F = c.planetFields.get(id), ero = F && F.ero && F.ero.n === n ? F.ero : null, dk = ero ? ero.key : '-';   // on the eroded land, once it's there
+  if (cl.drain && cl.drain.dk === dk) return cl.drain;
+  const P = doc.planets[id], g = cl.grid, h = new Float64Array(g.N), fe = seaE(P);
+  for (let k = 0; k < g.N; k++) h[k] = ero ? ero.h[k] : cl.E[k * 4];
   const d = D.drain(g, h, {sea: fe});
-  d.cells = cl; d.seaE = fe;
+  d.cells = cl; d.seaE = fe; d.h = h; d.dk = dk;
   return (cl.drain = d);
 }
 function riverTex(c, doc, id) {
@@ -514,7 +593,7 @@ function riverTex(c, doc, id) {
   if (!d) return null;
   if (d.tex) return d.tex;
   const g = d.cells.grid, IG = window.ICOGRID, mean = 4 * Math.PI / g.N, f = new Float32Array(g.N * 4);
-  for (let k = 0; k < g.N; k++) f.set([Math.log10(d.flow[k] / mean), d.level[k] - d.cells.E[k * 4], d.outlet[k], d.cells.E[k * 4]], k * 4);
+  for (let k = 0; k < g.N; k++) f.set([Math.log10(d.flow[k] / mean), d.level[k] - d.h[k], d.outlet[k], d.h[k]], k * 4);
   // freed with the planet's other textures: keep one per planet
   c.planetRiv = c.planetRiv || new Map();
   const old = c.planetRiv.get(id); if (old) c.free(old);
@@ -548,8 +627,9 @@ const BINDS = {
     c.u1f('crDensity', 0.5); c.u1f('crDepth', P.craterDepth ?? 0.6); c.u1f('crRim', (P.craterDepth ?? 0.6) * 0.5);
     c.u1f('uMountLine', P.mountainLine ?? 0.45); c.u1f('uLandRough', P.landRough ?? 0.85); c.u1f('uBasinRough', P.basinRough ?? 0.85);
     c.gradient(P.gradient); c.gradient(P.basinGradient, '2');
-    const rv = P.view === 'rivers' && c.planetRiv && c.planetRiv.get(L.params.planet), dr = rv && drainage(c, doc, L.params.planet);
-    c.sampler('uRiv', rv || c.zero); c.u1i('uIcoN', dr ? dr.cells.n : 1);
+    eroUniforms(c, F.ero);   // sets uIcoN: the erosion and the rivers share the grid (ERO_N)
+    const rv = P.view === 'rivers' && c.planetRiv && c.planetRiv.get(L.params.planet);
+    c.sampler('uRiv', rv || c.zero); if (rv && !F.ero) c.u1i('uIcoN', ERO_N);
   },
   planetCover(c, doc, L, F) {
     const P = common(c, doc, L, F), T = tables(c);
@@ -633,5 +713,5 @@ function stats(c, doc, id) {
 }
 
 if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)
-window.PLANET_GPU = {ORDER, makeGroup, stats, fields, cells, drainage, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
+window.PLANET_GPU = {ORDER, makeGroup, stats, fields, cells, drainage, erosionPending, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
 })();

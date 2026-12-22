@@ -83,7 +83,7 @@ The elevation model, no longer its own button. It builds the surface's elevation
 
 Templates: **Planet: <preset>** for each preset.
 
-### The icosahedral grid, drainage and the Rivers view
+### The icosahedral grid, drainage, erosion and the Rivers view
 `app/icogrid.js` divides the sphere into 10 n² + 2 cells for work that runs on cells rather than map pixels. Each icosahedron face is cut into n² triangles and the points are projected onto the sphere. 12 cells have 5 neighbours, every other cell has 6, and each cell's area is its Voronoi area. The largest cell is about twice the smallest; on the 512 × 256 map a polar pixel is a hundredth the size of an equatorial one. At n = 128 there are 163,842 cells about 0.55° apart, built in about 0.3 s.
 Any point on the sphere falls exactly in one lattice triangle, whose weights interpolate a field over the cells. The GLSL from `glsl()` (`icoLocate`, `icoSample`) does the same arithmetic, so a field worked out on the cells can be drawn at any export size with no seam.
 `PLANET_GPU.cells(composer, doc, planetId, n = 128)` works out the Terrain's elevation at every cell: the same shader code as the elevation map, run at each cell's centre, so there's no resampling and no squeeze at the poles. It returns the grid and 4 floats per cell, as in the map: elevation after the hypsometry, continentality, elevation before it, mountain ground. It follows the land guide and keeps the land and mountain shares. Earth detail and craters are left out because they are finer than the cells. The result is cached with the planet's fields, so it is redone only when an elevation setting or the guide changes. At n = 128 that takes about 25 ms, plus about 1 s to compile the shader the first time.
@@ -93,6 +93,14 @@ Any point on the sphere falls exactly in one lattice triangle, whose weights int
 - **Receivers:** each cell drains to its steepest neighbour.
 - **Flow:** a stack ordered from the outlets upstream (Braun & Willett 2013) adds up each cell's area × rain.
 `PLANET_GPU.drainage(composer, doc, planetId)` runs it on the planet's cells, with the sea as the outlet (on a dry world, the basins below the datum). Rain is even for now. It takes about 60 ms at n = 128 and is cached with the cells. On the Earth-like preset every land cell reaches the sea, lakes cover about 9% of the land (filled depressions in uneroded terrain; erosion and a water balance will shrink them), and the biggest basin drains about 5% of the land (the Amazon: 4.7% of Earth's).
+**Erosion** (`app/erosion.js`; the **Erosion** setting in the Relief tab, 0 by default, so older planets look as they did): stream-power incision, solved implicitly down each drainage path (Braun & Willett 2013), for 16 rounds, draining the land again each round.
+- The sea's level is the base level, so the coastline stays.
+- Lakes aren't cut, but their rims are, so lakes drain.
+- Afterwards the eroded land is put back on its own height distribution by rank, so the Earth hypsometry, the land share and the mountain share hold, and rivers still run downhill.
+- The result is a height change per cell. It is added to the land wherever the elevation is drawn (the planet's fields and the Terrain layer, at any export size), so pixel detail and the coastline stay.
+- It runs in a Web Worker (`app/erosion-worker.js`, about 1 s at n = 128). The planet shows without erosion until the result arrives. Exports work it out at once.
+- At 0.5 on the Earth-like preset, lakes fall from 9% of the land to 2% (Earth's: about 2%).
+- Known limit: the change is linear across each cell triangle, so the normal map at 4096 and above shows faint straight facets along valleys.
 **Rivers** in the Planet menu's view list shows it: land in grey by height, channels where more than about 30 cells drain through, and lakes in pale blue.
 
 ## What's the same
@@ -154,8 +162,9 @@ node test/topobathy.js [dir]  # the planet's elevation: land share, dry worlds, 
 node test/priors.js      # (in npm test) the Earth priors and the climate curves
 node test/icogrid.js     # (in npm test) the icosahedral grid: cells, neighbours, areas, placing points, sampling
 node test/icogrid-gpu.js # the grid's GLSL against the JS, in a hidden Electron window
-node test/cells.js [dir] # the planet's elevation on the grid (agrees with the map, shares, cache, seed, land guide), its drainage and the Rivers view
+node test/cells.js [dir] # the planet's elevation on the grid (agrees with the map, shares, cache, seed, land guide), its drainage, the Rivers view, erosion (worker, shares kept, exports, 0 = unchanged)
 node test/drainage.js    # (in npm test) drainage: every cell reaches an outlet, lakes fill to their spill height, water is kept
+node test/erosion.js     # (in npm test) erosion: valleys, lakes drain, coast and height distribution kept, coarse and fine grids alike
 node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer): layers, painting, masks, undo, save/open, exports; scratch project + profile
 npm run build-win        # then copy dist/...-win32-x64 over Tools/Derelict-Empires-Planet-Studio-6.0-win64
 node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
@@ -180,6 +189,7 @@ node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
   - `planet-menu.js`: the Planet menu.
   - `icogrid.js`: the icosahedral grid (cells, neighbours, areas, point lookup; the same lookup in GLSL).
   - `drainage.js`: depression filling, flow directions and flow on the grid.
+  - `erosion.js`, `erosion-worker.js`: stream-power erosion on the grid, and the worker that runs it.
   - `data/`: the Earth priors and the GEBCO detail atlas.
   - `engine-render.js`: the engine's render (graph compiler, PBS, sky, tone mapping).
   - `hyperborea-ui.js`: the Hyperborea tab.

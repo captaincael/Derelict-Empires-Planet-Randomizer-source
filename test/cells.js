@@ -76,7 +76,7 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
       const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], t0 = performance.now();
       const D = window.PLANET_GPU.drainage(c, d, id, 128), ms = performance.now() - t0, g = D.cells.grid;
       let land = 0, lake = 0, lost = 0; const basins = new Map();
-      for (let k = 0; k < g.N; k++) { if (D.outlet[k]) continue; land += g.area[k]; if (D.level[k] - D.cells.E[k * 4] > 0.0005) lake += g.area[k]; if (!D.outlet[D.basin[k]]) lost++; basins.set(D.basin[k], (basins.get(D.basin[k]) || 0) + g.area[k]); }
+      for (let k = 0; k < g.N; k++) { if (D.outlet[k]) continue; land += g.area[k]; if (D.level[k] - D.h[k] > 0.0005) lake += g.area[k]; if (!D.outlet[D.basin[k]]) lost++; basins.set(D.basin[k], (basins.get(D.basin[k]) || 0) + g.area[k]); }
       const top = [...basins.values()].sort((a, b) => b - a).slice(0, 5).map((a) => a / land);
       // rivers by the cells upstream at their mouths (Earth: about 100 rivers drain more than 100,000 km², 0.07% of the sphere)
       const mean = 4 * Math.PI / g.N; let mouths = 0;
@@ -93,16 +93,60 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
       for (let i = 0; i < W * H; i += 7) { n++; const r = A[i * 4], g = A[i * 4 + 1], bl = A[i * 4 + 2]; if (bl > 0.6 && bl > r + 0.3) b++; } return b / n; });
     check(blue > 0.003 && blue < 0.2, `the Rivers view draws rivers and lakes on ${(blue * 100).toFixed(2)}% of the map`);
     const shotDir = process.argv[2];
-    if (shotDir) {
+    const mapShot = async (name) => {
+      if (!shotDir) return;
       fs.mkdirSync(shotDir, { recursive: true });
       const png = await page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, W = c.docW, H = c.docH, A = c.readFloat(c.acc[0], 0, 0, W, H);
         const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const x = cv.getContext("2d"), im = x.createImageData(W, H);
         for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) { const s = ((H - 1 - y) * W + i) * 4, o = (y * W + i) * 4; for (let ch = 0; ch < 3; ch++) im.data[o + ch] = Math.round(Math.pow(Math.min(1, Math.max(0, A[s + ch])), 1 / 2.2) * 255); im.data[o + 3] = 255; }
         x.putImageData(im, 0, 0); return cv.toDataURL("image/png"); });
-      if (png && png.startsWith("data:")) fs.writeFileSync(path.join(shotDir, "rivers-map.png"), Buffer.from(png.slice(png.indexOf(",") + 1), "base64"));
-      await page.screenshot({ path: path.join(shotDir, "rivers-window.png") });
-    }
+      fs.writeFileSync(path.join(shotDir, name + ".png"), Buffer.from(png.slice(png.indexOf(",") + 1), "base64"));
+    };
+    await mapShot("rivers-uneroded");
     await setP({ view: "result" });
+
+    // ---- erosion: worked out in the worker, then the planet is redrawn with it ----
+    const waitEro = () => page.waitForFunction(() => { window.LAYERS.flush(); return !window.PLANET_GPU.erosionPending(); }, null, { timeout: 30000, polling: 100 });
+    const elev = () => page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], F = c.planetFields.get(id);
+      const E = c.readFloat(F.E, 0, 0, window.PLANET_GPU.EW, window.PLANET_GPU.EH); let s = 0; for (let i = 0; i < E.length; i += 4) s += E[i]; return { s, st: window.PLANET_GPU.stats(c, d, id), E: Array.from(E.filter((_, i) => i % 4 === 0)) }; });
+    const before = await elev();
+    await setP({ erosion: 0.5 });
+    const pendingAtOnce = await page.evaluate(() => { window.LAYERS.flush(); return window.PLANET_GPU.erosionPending(); });
+    check(pendingAtOnce, "the erosion is worked out in the background");
+    const t0 = Date.now(); await waitEro(); const waited = Date.now() - t0;
+    const er = await page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], F = c.planetFields.get(id);
+      if (!F.ero) return null;
+      // the worker's result is the window's own
+      const g = F.ero.cl.grid, h = new Float64Array(g.N); for (let k = 0; k < g.N; k++) h[k] = F.ero.cl.E[k * 4];
+      const r = window.EROSION.erode(g, h, { sea: F.ero.sea, strength: 0.5 });
+      let same = true; for (let k = 0; k < g.N; k++) if (r.delta[k] !== F.ero.delta[k]) { same = false; break; }
+      let lo = 0; for (let k = 0; k < g.N; k++) lo = Math.min(lo, F.ero.delta[k]);
+      const D = window.PLANET_GPU.drainage(c, d, id); let land = 0, lake = 0, lost = 0;
+      for (let k = 0; k < g.N; k++) { if (D.outlet[k]) continue; land += g.area[k]; if (D.level[k] - D.h[k] > 0.0005) lake += g.area[k]; if (!D.outlet[D.basin[k]]) lost++; }
+      return { same, lo, lake: lake / land, lost }; });
+    check(!!er, `the erosion arrived after ${waited} ms`);
+    const after = await elev();
+    let lowered = 0, n = 0; for (let i = 0; i < after.E.length; i++) if (before.E[i] > 0.02) { n++; if (after.E[i] < before.E[i] - 0.01) lowered++; }
+    console.log(`    erosion 0.5: deepest cut ${er.lo.toFixed(3)}; ${(lowered / n * 100).toFixed(1)}% of the land lowered by more than 0.01; lakes ${(dr.lake * 100).toFixed(1)}% -> ${(er.lake * 100).toFixed(1)}% of the land`);
+    check(er.same, "the worker's erosion is the same as the window's");
+    check(lowered / n > 0.05, "the erosion lowers the land's valleys");
+    check(Math.abs(after.st.land - before.st.land) < 0.002, `the land share holds: ${(before.st.land * 100).toFixed(2)}% -> ${(after.st.land * 100).toFixed(2)}%`);
+    check(Math.abs(after.st.mountains - before.st.mountains) < 0.01, `the mountain share holds: ${(before.st.mountains * 100).toFixed(2)}% -> ${(after.st.mountains * 100).toFixed(2)}%`);
+    check(er.lost === 0 && er.lake < dr.lake * 0.6, `every cell still reaches the sea, and the lakes drain: ${(er.lake * 100).toFixed(1)}% of the land`);
+    await setP({ view: "rivers" }); await mapShot("rivers-eroded");
+    await setP({ view: "elevation" }); await mapShot("elevation-eroded");
+    await setP({ view: "result" }); await mapShot("result-eroded");
+    // an export doesn't wait for the worker: a new strength, at once
+    const sync = await page.evaluate(() => { const L = window.LAYERS, c = L.composer, d = L.doc, P = Object.values(d.planets)[0];
+      L._debug.beforeChange(""); P.erosion = 0.8; L._debug.requestCompose(0); L.flush();
+      const F0 = c.planetFields.get(Object.keys(d.planets)[0]), before = !!F0.ero;
+      c.syncPlanet = true; const F = window.PLANET_GPU.fields(c, d, window.PLANET_GPU.terrainOf(d, Object.keys(d.planets)[0])); c.syncPlanet = false;
+      return { before, after: !!F.ero }; });
+    check(!sync.before && sync.after, "an export works the erosion out at once");
+    // back to none: the planet is exactly as it was
+    await setP({ erosion: 0 });
+    const none = await elev();
+    check(none.s === before.s, "Erosion 0 gives the planet exactly as before");
 
     // the land guide: paint land in open ocean, and the cells there rise
     const seaUV = await page.evaluate(() => { window.LAYERS.flush();

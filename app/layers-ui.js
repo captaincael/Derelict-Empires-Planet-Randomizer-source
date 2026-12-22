@@ -1006,7 +1006,9 @@ async function stage(W, normalGL) {
   flush();
   await api('/api/stage', {begin: {W, H: W / 2}});
   const sends = [];
-  const st = comp.renderMaps(doc, W, {normalGL: !!normalGL}, (key, y0, rows, rgb) => sends.push(api('/api/stage', {key, y0, rows, rgb})));
+  comp.syncPlanet = true;   // planet erosion worked out now, not in its worker
+  let st;
+  try { st = comp.renderMaps(doc, W, {normalGL: !!normalGL}, (key, y0, rows, rgb) => sends.push(api('/api/stage', {key, y0, rows, rgb}))); } finally { comp.syncPlanet = false; }
   await Promise.all(sends);
   const flags = {hasEmissive: st.emissiveMax > 2, hasClouds: st.cloudsMax > 2};
   await api('/api/stage', {flags});

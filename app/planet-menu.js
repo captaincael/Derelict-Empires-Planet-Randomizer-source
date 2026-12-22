@@ -56,6 +56,7 @@ const TABS = [
     R('ranges', 'Interior ranges', 0, 2, 0.01), R('rangeChains', 'Ranges as chains', 0, 1, 0.01, '0: blobs; 1: long chains, as Earth\'s ranges run'), R('rifts', 'Rift valleys', 0, 2, 0.01, 'Valleys where plates open on land'),
     R('plateaus', 'Plateaus', 0, 1, 0.01, 'Terraces the land into steps'), R('plateauSteps', 'Steps', 1, 24, 1, '', {show: P => P.plateaus > 0}),
     R('mountainShare', 'Mountain ground (share of land)', 0, 0.8, 0.01, 'How much of the land is mountains: collision belts, then interior ranges until the share is met. Earth: 25% of ice-free land (GMBA Mountain Inventory). Mountain ground takes Earth\'s mountain heights, the rest its lowland heights, and Provinces counts it as mountain'),
+    R('erosion', 'Erosion', 0, 1, 0.01, 'Rivers carve the land: valleys along every drainage path, deepest where the most water runs, and lakes drain as their rims wear down. The heights keep their distribution and the coastline stays. Worked out on the icosahedral grid (about 0.7 s, in the background)'),
     H('Earth\'s data'),
     R('hypsometry', 'Earth hypsometry', 0, 1, 0.01, 'Reshapes the heights so the land and seabed cover the same shares of each height as Earth\'s (GEBCO): mostly low land, a few high peaks, wide abyssal plains'),
     R('earthDetail', 'Earth detail', 0, 2, 0.01, 'Real relief from GEBCO (16 mountain regions of the North Atlantic), strongest in high ground'),
