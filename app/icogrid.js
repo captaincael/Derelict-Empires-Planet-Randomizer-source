@@ -136,6 +136,8 @@ function build(n) {
     locate: (x, y, z, out) => locate(n, x, y, z, out),
     // a field over the cells (stride values per cell) at a point: linear across the lattice triangle
     sample(field, x, y, z, stride = 1, c = 0) { const L = locate(n, x, y, z, tmp); return field[L[0] * stride + c] * L[3] + field[L[1] * stride + c] * L[4] + field[L[2] * stride + c] * L[5]; },
+    // smooth: each corner's value carried along its gradient to the point, blended by the squared weights (see smooth())
+    sampleSmooth(field, grad, x, y, z) { const L = locate(n, x, y, z, tmp); return smoothAt(L, field, grad, pos, x, y, z); },
     // the cell whose Voronoi area holds the point: from the triangle's heaviest corner, step to a nearer neighbour
     nearest(x, y, z) {
       const L = locate(n, x, y, z, tmp); let k = L[3] >= L[4] && L[3] >= L[5] ? L[0] : L[4] >= L[5] ? L[1] : L[2];
@@ -152,6 +154,44 @@ function build(n) {
   cache.set(n, g);
   if (cache.size > 4) cache.delete(cache.keys().next().value);
   return g;
+}
+
+// ---------- smooth sampling ----------
+// Linear interpolation across the lattice triangles is continuous, but its slope jumps at every triangle edge (by
+// about the field's curvature x the cell spacing): relief drawn from it shows facets. The smooth sample instead lets
+// each corner i carry its value along its own gradient to the point, v_i + g_i . (P - p_i), and blends the three by
+// w_i^2 / sum w_j^2. A weight's square has no slope where the weight is zero, so a corner fades out flat at the
+// opposite edge; what's left of the jump is the difference between two corners' estimates, about curvature x
+// spacing^2. Linear fields come back to within about spacing^2; the result is continuous everywhere.
+//
+// gradient(g, field): each cell's gradient in its tangent plane (least squares over its neighbours), 3 floats per cell
+function gradient(g, field) {
+  const N = g.N, pos = g.pos, out = new Float32Array(N * 3);
+  for (let k = 0; k < N; k++) {
+    const px = pos[k * 3], py = pos[k * 3 + 1], pz = pos[k * 3 + 2];
+    let t1 = Math.abs(py) < 0.9 ? [-pz, 0, px] : [0, pz, -py];   // a tangent: (0,1,0) x p, or (1,0,0) x p near the poles
+    let l = Math.hypot(t1[0], t1[1], t1[2]); t1 = [t1[0] / l, t1[1] / l, t1[2] / l];
+    const t2 = [py * t1[2] - pz * t1[1], pz * t1[0] - px * t1[2], px * t1[1] - py * t1[0]];
+    let a11 = 0, a12 = 0, a22 = 0, b1 = 0, b2 = 0;
+    for (let s = 0; s < g.deg[k]; s++) {
+      const q = g.nb[k * 6 + s], dx = pos[q * 3] - px, dy = pos[q * 3 + 1] - py, dz = pos[q * 3 + 2] - pz;
+      const u = dx * t1[0] + dy * t1[1] + dz * t1[2], v = dx * t2[0] + dy * t2[1] + dz * t2[2], df = field[q] - field[k];
+      a11 += u * u; a12 += u * v; a22 += v * v; b1 += u * df; b2 += v * df;
+    }
+    const det = a11 * a22 - a12 * a12; if (!(Math.abs(det) > 1e-30)) continue;
+    const gu = (a22 * b1 - a12 * b2) / det, gv = (a11 * b2 - a12 * b1) / det;
+    out[k * 3] = gu * t1[0] + gv * t2[0]; out[k * 3 + 1] = gu * t1[1] + gv * t2[1]; out[k * 3 + 2] = gu * t1[2] + gv * t2[2];
+  }
+  return out;
+}
+function smoothAt(L, field, grad, pos, x, y, z) {
+  let s = 0, ws = 0;
+  for (let i = 0; i < 3; i++) {
+    const k = L[i], w = L[3 + i] * L[3 + i];
+    s += w * (field[k] + grad[k * 3] * (x - pos[k * 3]) + grad[k * 3 + 1] * (y - pos[k * 3 + 1]) + grad[k * 3 + 2] * (z - pos[k * 3 + 2]));
+    ws += w;
+  }
+  return s / ws;
 }
 
 // ---------- the cells on the GPU ----------
@@ -197,7 +237,20 @@ void icoLocate( vec3 P, out ivec3 cells, out vec3 w ) {
   else { cells = ivec3( icoCell( f, i0 + 1, j0 + 1 ), icoCell( f, i0, j0 + 1 ), icoCell( f, i0 + 1, j0 ) ); w = vec3( fx + fy - 1.0, 1.0 - fx, 1.0 - fy ); } }
 vec4 icoFetch( sampler2D s, int k ) { return texelFetch( s, ivec2( k % ICO_TEX_W, k / ICO_TEX_W ), 0 ); }
 vec4 icoSample( sampler2D s, vec3 P ) { ivec3 c; vec3 w; icoLocate( P, c, w ); return icoFetch( s, c.x ) * w.x + icoFetch( s, c.y ) * w.y + icoFetch( s, c.z ) * w.z; }
+// smooth (see smoothAt): s holds (value, gradient xyz) per cell (smoothTexData), pos the cells' positions (xyz)
+float icoSmooth( sampler2D s, sampler2D pos, vec3 P ) {
+  ivec3 c; vec3 w; icoLocate( P, c, w ); w *= w;
+  float r = 0.0;
+  for( int i = 0; i < 3; ++i ) { int k = c[i]; vec4 f = icoFetch( s, k ); r += w[i] * ( f.x + dot( f.yzw, P - icoFetch( pos, k ).xyz ) ); }
+  return r / ( w.x + w.y + w.z ); }
 `;
+}
+// a field and its gradients as RGBA32F texels for icoSmooth
+function smoothTexData(g, field, grad) {
+  grad = grad || gradient(g, field);
+  const out = new Float32Array(TEX_W * texRows(g.N) * 4);
+  for (let k = 0; k < g.N; k++) { out[k * 4] = field[k]; out[k * 4 + 1] = grad[k * 3]; out[k * 4 + 2] = grad[k * 3 + 1]; out[k * 4 + 3] = grad[k * 3 + 2]; }
+  return out;
 }
 
 // a field over the cells (stride values per cell, up to 4) as RGBA32F texels, ready for a TEX_W x texRows(N) texture
@@ -207,7 +260,7 @@ function texData(g, field, stride = 1) {
   return out;
 }
 
-const api = {build, glsl, texData, TEX_W, texRows, cellIndex, faceOf, V, F, EDGES};
+const api = {build, glsl, texData, smoothTexData, gradient, TEX_W, texRows, cellIndex, faceOf, V, F, EDGES};
 if (typeof window !== 'undefined') window.ICOGRID = api;
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })();

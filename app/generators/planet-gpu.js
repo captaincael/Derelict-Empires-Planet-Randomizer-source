@@ -41,12 +41,13 @@ float hypso( float e ) {
 `;
 // erosion (erosion.js, worked out on the icosahedral grid): a height change per cell, added to the land wherever the
 // elevation is drawn (the fields' map, the Terrain layer at any export size). Land stays above the sea's level, so the
-// coastline doesn't move; the sea floor is left as it is.
+// coastline doesn't move; the sea floor is left as it is. Sampled smoothly (icoSmooth: each cell's change carried along
+// its gradient), so the relief shows no facets along the cell triangles at export sizes.
 const ERO = window.ICOGRID.glsl() + `
-uniform sampler2D uEro; uniform float uEroOn, uEroSea;
+uniform sampler2D uEro, uIcoPos; uniform float uEroOn, uEroSea;
 float eroded( vec3 P, float e ) {
   if( uEroOn < 0.5 || e < uEroSea ) return e;
-  return max( e + icoSample( uEro, P ).r, uEroSea + 1e-4 ); }
+  return max( e + icoSmooth( uEro, uIcoPos, P ), uEroSea + 1e-4 ); }
 `;
 const E_FS = `
 out vec4 o;
@@ -305,7 +306,7 @@ const ELEV_KEYS = ['seed', 'plates', 'plateSpeed', 'landFraction', 'continentSca
   'abyssDepth', 'abyssHills', 'ridges', 'trenches', 'seamounts'];
 const progE = c => c.prog('planet:E', K().HEAD + K().NOISE + TB.LIB + TB.ELEV + HYPSO + ERO + E_FS);
 function eroUniforms(c, ero) {
-  c.sampler('uEro', ero ? ero.tex : c.zero); c.u1f('uEroOn', ero ? 1 : 0); c.u1f('uEroSea', ero ? ero.sea : 0); c.u1i('uIcoN', ero ? ero.n : 1);
+  c.sampler('uEro', ero ? ero.tex : c.zero); c.sampler('uIcoPos', ero ? cellPosTex(c, ero.cl.grid) : c.zero); c.u1f('uEroOn', ero ? 1 : 0); c.u1f('uEroSea', ero ? ero.sea : 0); c.u1i('uIcoN', ero ? ero.n : 1);
 }
 function elevDraw(c, EP, st, guideL, lut, hyp, W, H, t, ero) {   // EP: elevParams(P) (tectonics applied once); ero: erosionFor's
   c.use(progE(c));
@@ -563,8 +564,7 @@ function erosionFor(c, id, P, F, tl, fk) {
     const o = E.erode(g, h, {sea, strength: P.erosion});
     r = {key: ek, h: o.h, delta: o.delta}; eroDone.set(id, r);
   }
-  const IG = window.ICOGRID, f = new Float32Array(IG.TEX_W * IG.texRows(g.N) * 4);
-  for (let k = 0; k < g.N; k++) f[k * 4] = r.delta[k];
+  const IG = window.ICOGRID, f = IG.smoothTexData(g, r.delta);   // the change and its gradient, for icoSmooth
   if (F.ero) c.free(F.ero.tex);
   return {key: ek, n: ERO_N, sea, h: r.h, delta: r.delta, cl, tex: c.tex(IG.TEX_W, IG.texRows(g.N), 'rgba32f', f, {nearest: true})};
 }

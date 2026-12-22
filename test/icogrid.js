@@ -99,6 +99,54 @@ for (const n of [1, 2, 3, 8, 64]) {
   ok(`sampling: within ${worst.toExponential(1)} of a smooth field, no seams`);
 }
 
+// smooth sampling: gradients, accuracy, no seams, and a much smaller slope jump at the lattice triangles' edges
+{
+  const g = IG.build(64), N = g.N, f = new Float64Array(N);
+  // gradients of a linear field: its tangent part
+  const a = [0.3, -0.7, 0.5];
+  for (let k = 0; k < N; k++) f[k] = a[0] * g.pos[k * 3] + a[1] * g.pos[k * 3 + 1] + a[2] * g.pos[k * 3 + 2];
+  let gr = IG.gradient(g, f), gerr = 0;
+  for (let k = 0; k < N; k++) { const p = [g.pos[k * 3], g.pos[k * 3 + 1], g.pos[k * 3 + 2]], ap = a[0] * p[0] + a[1] * p[1] + a[2] * p[2];
+    for (let i = 0; i < 3; i++) gerr = Math.max(gerr, Math.abs(gr[k * 3 + i] - (a[i] - ap * p[i]))); }
+  assert(gerr < 0.02, `linear field's gradient off by ${gerr}`);
+  // a field with curvature at the scale of a few cells
+  const fn = (x, y, z) => Math.sin(9 * x + 1) * Math.cos(7 * z) + 0.5 * Math.sin(11 * y);
+  for (let k = 0; k < N; k++) f[k] = fn(g.pos[k * 3], g.pos[k * 3 + 1], g.pos[k * 3 + 2]);
+  gr = IG.gradient(g, f);
+  let eL = 0, eS = 0, cnt = 0;
+  for (const [x, y, z] of points(3000, 5)) { eL += Math.abs(g.sample(f, x, y, z) - fn(x, y, z)); eS += Math.abs(g.sampleSmooth(f, gr, x, y, z) - fn(x, y, z)); cnt++; }
+  eL /= cnt; eS /= cnt;
+  assert(eS < eL * 1.5, `smooth error ${eS} vs linear ${eL}`);
+  // continuity across the icosahedron's edges
+  for (const [p, q] of IG.EDGES) for (const t of [0.21, 0.5, 0.83]) {
+    const A = IG.V[p], B = IG.V[q], m = [A[0] * (1 - t) + B[0] * t, A[1] * (1 - t) + B[1] * t, A[2] * (1 - t) + B[2] * t];
+    const o = [m[1] * 1e-7, -m[0] * 1e-7, m[2] * 1e-7];
+    const s1 = g.sampleSmooth(f, gr, m[0] + o[0], m[1] + o[1], m[2] + o[2]), s2 = g.sampleSmooth(f, gr, m[0] - o[0], m[1] - o[1], m[2] - o[2]);
+    assert(Math.abs(s1 - s2) < 1e-5, `smooth seam at edge ${p}-${q}`);
+  }
+  // the slope jump at lattice edges: at the midpoint of a link between neighbours k, q (on the edge of two lattice
+  // triangles), the slope across the link from either side
+  const jump = (samp) => {
+    let tot = 0, nn = 0;
+    for (let k = 0; k < N; k += 37) for (let s = 0; s < g.deg[k]; s += 2) {
+      const q = g.nb[k * 6 + s], P = (i) => [g.pos[i * 3], g.pos[i * 3 + 1], g.pos[i * 3 + 2]], pk = P(k), pq = P(q);
+      const m = [(pk[0] + pq[0]) / 2, (pk[1] + pq[1]) / 2, (pk[2] + pq[2]) / 2], e = [pq[0] - pk[0], pq[1] - pk[1], pq[2] - pk[2]];
+      let nrm = [e[1] * m[2] - e[2] * m[1], e[2] * m[0] - e[0] * m[2], e[0] * m[1] - e[1] * m[0]]; const l = Math.hypot(...nrm); nrm = nrm.map((v) => v / l);   // across the link
+      const sp = Math.hypot(...e), d = sp * 1e-3, at = (u) => samp(m[0] + nrm[0] * u, m[1] + nrm[1] * u, m[2] + nrm[2] * u);
+      const s1 = (at(2 * d) - at(d)) / d, s2 = (at(-d) - at(-2 * d)) / d;
+      tot += Math.abs(s1 - s2); nn++;
+    }
+    return tot / nn;
+  };
+  const jL = jump((x, y, z) => g.sample(f, x, y, z)), jS = jump((x, y, z) => g.sampleSmooth(f, gr, x, y, z));
+  assert(jS < jL * 0.25, `slope jump: smooth ${jS}, linear ${jL}`);
+  ok(`smooth sampling: gradients within ${gerr.toExponential(1)}, error ${eS.toExponential(1)} (linear ${eL.toExponential(1)}), slope jump at triangle edges ${(jS / jL * 100).toFixed(0)}% of linear's, no seams`);
+  // its texture
+  const td = IG.smoothTexData(g, f, gr);
+  assert.strictEqual(td[5 * 4], Math.fround(f[5])); assert.strictEqual(td[5 * 4 + 2], gr[5 * 3 + 1]);
+  assert(/float icoSmooth/.test(IG.glsl()));
+}
+
 // the same grid every time, and from the cache
 {
   const a = IG.build(16), bpos = Float32Array.from(a.pos), bnb = Int32Array.from(a.nb);

@@ -100,7 +100,8 @@ Any point on the sphere falls exactly in one lattice triangle, whose weights int
 - The result is a height change per cell. It is added to the land wherever the elevation is drawn (the planet's fields and the Terrain layer, at any export size), so pixel detail and the coastline stay.
 - It runs in a Web Worker (`app/erosion-worker.js`, about 1 s at n = 128). The planet shows without erosion until the result arrives. Exports work it out at once.
 - At 0.5 on the Earth-like preset, lakes fall from 9% of the land to 2% (Earth's: about 2%).
-- Known limit: the change is linear across each cell triangle, so the normal map at 4096 and above shows faint straight facets along valleys.
+- It is drawn smoothly (`icoSmooth` in `icogrid.js`): each cell's change is carried along its own gradient (least squares over its neighbours) to the pixel, and the three corners' estimates are blended by their squared weights. The slope jump at the cell triangles' edges is about 1% of a straight-line blend's, so the normal map shows no facets at export sizes.
+- Known limit: valleys turn in 60° steps, because water moves from cell to neighbouring cell.
 **Rivers** in the Planet menu's view list shows it: land in grey by height, channels where more than about 30 cells drain through, and lakes in pale blue.
 
 ## What's the same
