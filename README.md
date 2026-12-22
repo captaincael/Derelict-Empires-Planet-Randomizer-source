@@ -86,6 +86,7 @@ Templates: **Planet: <preset>** for each preset.
 ### The icosahedral grid (for drainage and erosion, not yet used)
 `app/icogrid.js` divides the sphere into 10 n² + 2 cells for work that runs on cells rather than map pixels. Each icosahedron face is cut into n² triangles and the points are projected onto the sphere. 12 cells have 5 neighbours, every other cell has 6, and each cell's area is its Voronoi area. The largest cell is about twice the smallest; on the 512 × 256 map a polar pixel is a hundredth the size of an equatorial one. At n = 128 there are 163,842 cells about 0.55° apart, built in about 0.3 s.
 Any point on the sphere falls exactly in one lattice triangle, whose weights interpolate a field over the cells. The GLSL from `glsl()` (`icoLocate`, `icoSample`) does the same arithmetic, so a field worked out on the cells can be drawn at any export size with no seam.
+`PLANET_GPU.cells(composer, doc, planetId, n = 128)` works out the Terrain's elevation at every cell: the same shader code as the elevation map, run at each cell's centre, so there's no resampling and no squeeze at the poles. It returns the grid and 4 floats per cell, as in the map: elevation after the hypsometry, continentality, elevation before it, mountain ground. It follows the land guide and keeps the land and mountain shares. Earth detail and craters are left out because they are finer than the cells. The result is cached with the planet's fields, so it is redone only when an elevation setting or the guide changes. At n = 128 that takes about 25 ms, plus about 1 s to compile the shader the first time.
 
 ## What's the same
 - **Export, Send to UE5, Batch:** they work as before. Batch now uses new seeds, or a random template, for each planet.
@@ -146,6 +147,7 @@ node test/topobathy.js [dir]  # the planet's elevation: land share, dry worlds, 
 node test/priors.js      # (in npm test) the Earth priors and the climate curves
 node test/icogrid.js     # (in npm test) the icosahedral grid: cells, neighbours, areas, placing points, sampling
 node test/icogrid-gpu.js # the grid's GLSL against the JS, in a hidden Electron window
+node test/cells.js       # the planet's elevation on the grid: agrees with the map, land and mountain shares, cache, seed, land guide
 node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer): layers, painting, masks, undo, save/open, exports; scratch project + profile
 npm run build-win        # then copy dist/...-win32-x64 over Tools/Derelict-Empires-Planet-Studio-6.0-win64
 node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator

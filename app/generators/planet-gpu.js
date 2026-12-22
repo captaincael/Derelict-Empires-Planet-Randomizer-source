@@ -439,6 +439,52 @@ function fields(c, doc, L) {
   return F;
 }
 
+// ---------- the elevation on the icosahedral grid (icogrid.js) ----------
+// The Terrain's own elevation, worked out at each cell's centre instead of each map pixel, for drainage and erosion.
+// Each texel of a TEX_W-wide target is one cell: the same four values as E (after the hypsometry, continentality,
+// before the hypsometry, mountain ground). Earth detail and craters are left out: they are finer than the cells.
+// Cached on the planet's fields, so it is redone only when an elevation setting or the land guide changes.
+const CELL_FS = `
+uniform sampler2D uIcoPos; uniform int uIcoCount; out vec4 o;
+void main() {
+  ivec2 q = ivec2( gl_FragCoord.xy ); int k = q.y * int( tgt.x ) + q.x;
+  if( k >= uIcoCount ) { o = vec4( 0.0 ); return; }
+  vec3 P = normalize( texelFetch( uIcoPos, q, 0 ).xyz );
+  vec2 uv = vec2( fract( atan( P.z, P.x ) / ( 2.0 * PI ) ), 0.5 - asin( clamp( P.y, -1.0, 1.0 ) ) / PI );
+  Plates pl = plates( P ); float cs = topoCs( uv, P, pl ); float e0 = topoElev( P, pl, cs );
+  o = vec4( hypso( e0 ), cs, e0, gMtn ); }`;
+function cellPosTex(c, g) {
+  c.icoPos = c.icoPos || new Map();
+  if (c.icoPos.has(g.n)) return c.icoPos.get(g.n);
+  const IG = window.ICOGRID, d = new Float32Array(IG.TEX_W * IG.texRows(g.N) * 4);
+  for (let k = 0; k < g.N; k++) d.set([g.pos[k * 3], g.pos[k * 3 + 1], g.pos[k * 3 + 2], 1], k * 4);
+  const t = c.tex(IG.TEX_W, IG.texRows(g.N), 'rgba32f', d, {nearest: true});
+  if (c.icoPos.size >= 2) { const [k0, t0] = c.icoPos.entries().next().value; c.free(t0); c.icoPos.delete(k0); }
+  c.icoPos.set(g.n, t);
+  return t;
+}
+// the planet id's elevation on a grid of 10 n^2 + 2 cells: {n, grid, E} with E 4 floats per cell, as above
+function cells(c, doc, id, n = 128) {
+  const IG = window.ICOGRID, tl = terrainOf(doc, id);
+  if (!IG || !tl) return null;
+  const F = fields(c, doc, tl);
+  if (!F) return null;
+  F.cellE = F.cellE || new Map();
+  const key = F.key + '|' + n;
+  if (F.cellE.has(n) && F.cellE.get(n).key === key) return F.cellE.get(n);
+  const P = planetOf(doc, tl), g = IG.build(n), W = IG.TEX_W, H = IG.texRows(g.N);
+  const t = c.tex(W, H, 'rgba32f', null, {nearest: true});
+  c.use(c.prog('planet:cells', K().HEAD + K().NOISE + TB.LIB + TB.ELEV + HYPSO + CELL_FS));
+  TB.elevUniforms(c, Object.assign(elevParams(P), {rangeGate: F.gate}), F.st, tl);
+  c.sampler('uLut', F.lut); c.u1f('uHypso', P.hypsometry ?? 0.6);
+  c.sampler('uIcoPos', cellPosTex(c, g)); c.u1i('uIcoCount', g.N);
+  c.draw([t], W, H, {fullW: W, fullH: H, offY: 0});
+  const all = c.readFloat(t, 0, 0, W, H); c.free(t);
+  const out = {key, n, grid: g, E: all.subarray(0, g.N * 4)};
+  F.cellE.clear(); F.cellE.set(n, out);
+  return out;
+}
+
 // ---------- binding ----------
 function common(c, doc, L, F) {
   const P = planetOf(doc, L);
@@ -543,5 +589,5 @@ function stats(c, doc, id) {
 }
 
 if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)
-window.PLANET_GPU = {ORDER, makeGroup, stats, fields, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
+window.PLANET_GPU = {ORDER, makeGroup, stats, fields, cells, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
 })();

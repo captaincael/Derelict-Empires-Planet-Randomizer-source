@@ -1,0 +1,106 @@
+// The planet's elevation on the icosahedral grid (PLANET_GPU.cells), in the real app (Playwright, as test/planet.js):
+// the cells agree with the Terrain's 512 x 256 elevation map, keep the land and mountain shares, are cached until an
+// elevation setting changes, and follow the painted land guide.
+//   node test/cells.js
+"use strict";
+const path = require("path"), fs = require("fs"), os = require("os");
+let pw; try { pw = require("playwright"); } catch (e) { pw = require(path.join(__dirname, "../../Derelict-Empires-Research-Designer-source/node_modules/playwright")); }
+let fails = 0;
+const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } else console.log("ok:", what); };
+
+(async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "pr-profile-"));
+  fs.writeFileSync(path.join(profile, "settings.json"), JSON.stringify({ outDir: path.join(profile, "out") }));
+  const app = await pw._electron.launch({ executablePath: require("electron"), args: [path.join(__dirname, "..")], env: Object.assign({}, process.env, { PR_USER_DATA: profile }) });
+  const page = await app.firstWindow();
+  const errors = [];
+  page.on("console", (m) => { if (m.type() === "error") errors.push("console: " + m.text()); });
+  page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
+  await page.setViewportSize({ width: 1680, height: 960 });
+  const setP = (o) => page.evaluate((o) => { const L = window.LAYERS, P = Object.values(L.doc.planets)[0]; L._debug.beforeChange(""); Object.assign(P, o); L._debug.requestCompose(0); L.refresh(); }, o);
+  // the cells, compared with the elevation map: e at each cell's uv (bilinear, wrapping east-west), the shares by area
+  const measure = (n) => page.evaluate((n) => {
+    const L = window.LAYERS; L.flush();
+    const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], G = window.PLANET_GPU, t0 = performance.now();
+    const cl = G.cells(c, d, id, n), ms = performance.now() - t0, again = G.cells(c, d, id, n) === cl;
+    const F = c.planetFields.get(id), E = c.readFloat(F.E, 0, 0, G.EW, G.EH), P = d.planets[id], fe = G.fluidE(P), g = cl.grid;
+    const at = (u, v, ch) => { const x = u * G.EW - 0.5, y = Math.max(0, Math.min(G.EH - 1.001, v * G.EH - 0.5)), x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+      const p = (xx, yy) => E[(yy * G.EW + ((xx % G.EW) + G.EW) % G.EW) * 4 + ch];
+      return (p(x0, y0) * (1 - fx) + p(x0 + 1, y0) * fx) * (1 - fy) + (p(x0, y0 + 1) * (1 - fx) + p(x0 + 1, y0 + 1) * fx) * fy; };
+    const diffs = []; let finite = true, tot = 0, land = 0, mtn = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, nn = 0;
+    for (let k = 0; k < g.N; k++) {
+      const e = cl.E[k * 4], a = g.area[k];
+      if (![0, 1, 2, 3].every((j) => isFinite(cl.E[k * 4 + j]))) finite = false;
+      tot += a; if (e >= fe) { land += a; if (e > 0 && cl.E[k * 4 + 3] > 0.5) mtn += a; }
+      const [u, v] = g.uv(k);
+      if (v > 0.02 && v < 0.98) { const m = at(u, v, 0); diffs.push(Math.abs(e - m)); sx += e; sy += m; sxx += e * e; syy += m * m; sxy += e * m; nn++; }
+    }
+    diffs.sort((a, b) => a - b);
+    const r = (nn * sxy - sx * sy) / Math.sqrt((nn * sxx - sx * sx) * (nn * syy - sy * sy));
+    const st = G.stats(c, d, id);
+    return { N: g.N, ms, again, finite, med: diffs[diffs.length >> 1], p95: diffs[Math.floor(diffs.length * 0.95)], r, land: land / tot, mtn: land ? mtn / land : 0,
+      mapLand: st.land, mapMtn: st.mountains, sum: Array.from(cl.E.subarray(0, 4000)).reduce((s, v) => s + v, 0) };
+  }, n);
+  try {
+    await page.waitForFunction(() => window.LAYERS && window.LAYERS.finals() && window.maps && window.maps.base, null, { timeout: 30000 });
+    check(await page.evaluate(() => !!window.ICOGRID && typeof window.PLANET_GPU.cells === "function"), "the grid and the cell elevation are loaded");
+    await page.evaluate(() => window.LAYERS.newFromTemplate("Planet: Earth-like", 4242));
+    await page.evaluate(() => { window.LAYERS.doc.layers.forEach((l) => { if (l.type === "planetIce") l.visible = false; }); });
+
+    const a = await measure(128);
+    console.log(`    n=128: ${a.N} cells in ${a.ms.toFixed(0)} ms; |cell - map| median ${a.med.toExponential(2)}, 95% ${a.p95.toExponential(2)}, r ${a.r.toFixed(5)}`);
+    check(a.N === 163842 && a.finite, "163,842 cells, every value finite");
+    check(a.r > 0.995 && a.med < 0.01, `the cells agree with the elevation map (r ${a.r.toFixed(4)}, median difference ${a.med.toFixed(4)})`);
+    check(Math.abs(a.land - a.mapLand) < 0.01, `the land share holds: cells ${(a.land * 100).toFixed(2)}%, map ${(a.mapLand * 100).toFixed(2)}%`);
+    check(Math.abs(a.mtn - a.mapMtn) < 0.02, `the mountain share holds: cells ${(a.mtn * 100).toFixed(2)}%, map ${(a.mapMtn * 100).toFixed(2)}%`);
+    check(a.again, "a second call comes from the cache");
+
+    const small = await measure(32);
+    check(small.N === 10242 && Math.abs(small.land - a.land) < 0.03, `a coarse grid (n=32) gives about the same land: ${(small.land * 100).toFixed(1)}%`);
+
+    // the cache follows the elevation's settings, not the colours
+    await setP({ vegHue: 30 });
+    const b = await measure(128);
+    check(b.sum === a.sum, "a colour setting leaves the cells as they were");
+    const seed0 = await page.evaluate(() => Object.values(window.LAYERS.doc.planets)[0].seed);
+    await setP({ seed: seed0 + 1 });
+    const s2 = await measure(128);
+    console.log(`    after a new seed: ${s2.ms.toFixed(0)} ms (the planet's fields and the cells; the shader already compiled)`);
+    check(s2.sum !== a.sum && Math.abs(s2.land - s2.mapLand) < 0.01, `a new seed gives new cells, with the land share kept (${(s2.land * 100).toFixed(2)}%)`);
+    await setP({ seed: seed0 });
+    const back = await measure(128);
+    check(back.sum === a.sum, "the same seed gives the same cells");
+
+    // the land guide: paint land in open ocean, and the cells there rise
+    const seaUV = await page.evaluate(() => {
+      const w = 256, h = 128, r = window.LAYERS.regions(w);
+      for (let y = 40; y < 88; y++) for (let x = 0; x < w; x++) {
+        let ok = true;
+        for (let dy = -10; dy <= 10 && ok; dy++) for (let dx = -10; dx <= 10 && ok; dx++) { const yy = y + dy, xx = (x + dx + w) % w; if (r[yy * w + xx] !== 3) ok = false; }
+        if (ok) return [(x + 0.5) / w, (y + 0.5) / h];
+      }
+      return null;
+    });
+    check(!!seaUV, "found open ocean at " + seaUV);
+    const cellAt = (uv) => page.evaluate((uv) => {
+      const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], cl = window.PLANET_GPU.cells(c, d, id, 128);
+      const lo = uv[0] * 2 * Math.PI, la = (0.5 - uv[1]) * Math.PI, k = cl.grid.nearest(Math.cos(la) * Math.cos(lo), Math.sin(la), Math.cos(la) * Math.sin(lo));
+      return cl.E[k * 4];
+    }, uv);
+    const e0 = await cellAt(seaUV);
+    // the brush paints the guide when the Terrain layer is selected
+    await page.evaluate(() => { const L = window.LAYERS; L.selectLayer(L.doc.layers.find((l) => l.type === "planetTerrain").id); });
+    await page.evaluate(() => { window.LAYERS.setTool("brush"); const b = window.LAYERS.brush; b.size = 6; b.hardness = 0.6; b.flow = 1; b.guideSea = false; });
+    await page.evaluate((uv) => { const L = window.LAYERS; L.pointerDown(uv, { altKey: false, pointerType: "mouse" }); L.pointerMove([uv[0] + 0.004, uv[1]], { pointerType: "mouse" }); L.pointerUp(); }, seaUV);
+    const e1 = await cellAt(seaUV);
+    check(e0 < 0 && e1 > 0, `the land guide raises the cells: ${e0.toFixed(3)} -> ${e1.toFixed(3)}`);
+    await page.evaluate(() => window.LAYERS.undo());
+    const e2 = await cellAt(seaUV);
+    check(Math.abs(e2 - e0) < 1e-6, "undo puts them back");
+
+    check(errors.length === 0, "no errors in the window" + (errors.length ? ": " + errors.slice(0, 3).join(" | ") : ""));
+  } catch (e) { fails++; console.log("FAIL:", e.stack || e.message); }
+  await app.close();
+  console.log(fails ? `${fails} failed` : "all passed");
+  process.exit(fails ? 1 : 0);
+})();
