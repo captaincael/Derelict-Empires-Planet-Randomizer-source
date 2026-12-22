@@ -79,7 +79,7 @@ function migrateTopobathy(d) {
   const out = [];
   for (const l of d.layers) {
     if (l.type !== 'topobathy') { out.push(l); continue; }
-    const id = newPlanetId(), p = Object.assign(PM.defaults(), clone(l.params), {hypsometry: 0, earthDetail: 0, mountainShare: -1, rangeChains: 0, preset: 'Topobathy (migrated)', tectonics: 1});
+    const id = newPlanetId(), p = Object.assign(PM.defaults(), clone(l.params), {hypsometry: 0, earthDetail: 0, mountainShare: -1, rangeChains: 0, erosion: 0, rivers: 0, preset: 'Topobathy (migrated)', tectonics: 1});
     p.basinGradient = l.params.basinGradient || p.basinGradient; p.gradient = l.params.gradient || p.gradient;
     d.planets[id] = p;
     const keep = {visible: l.visible, opacity: l.opacity, blend: l.blend, mask: l.mask};

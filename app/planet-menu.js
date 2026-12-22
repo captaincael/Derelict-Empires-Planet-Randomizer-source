@@ -79,6 +79,7 @@ const TABS = [
     R('deepAt', 'Deep water from', 0, 1, 0.005, 'Depth (elevation units) where Provinces\' region becomes deep water', {show: P => P.fluid === 'liquid'}),
     GR('fluidGradient', 'Colour (shallow → deep)', {show: wet}),
     R('fluidRough', 'Roughness', 0, 1, 0.01, '', {show: wet}),
+    R('rivers', 'Rivers and lakes', 0, 30, 0.1, 'Rivers drawn this many times as wide as Earth\'s would be for their flow (the Amazon 3.6 km, a pixel at 8192), and lakes where the land holds water. 0: none', {show: P => P.fluid === 'liquid'}),
     C('fluidEmissive', 'Glow colour', {show: P => P.fluid === 'lava'}), R('fluidGlow', 'Glow', 0, 8, 0.05, '', {show: P => P.fluid === 'lava'}),
   ]],
   ['Atmosphere', [

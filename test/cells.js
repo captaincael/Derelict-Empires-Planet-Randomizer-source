@@ -46,6 +46,7 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     check(await page.evaluate(() => !!window.ICOGRID && typeof window.PLANET_GPU.cells === "function"), "the grid and the cell elevation are loaded");
     await page.evaluate(() => window.LAYERS.newFromTemplate("Planet: Earth-like", 4242));
     await page.evaluate(() => { window.LAYERS.doc.layers.forEach((l) => { if (l.type === "planetIce") l.visible = false; }); });
+    await setP({ erosion: 0 });   // new planets come eroded: start from the land as the elevation makes it
 
     const a = await measure(128);
     console.log(`    n=128: ${a.N} cells in ${a.ms.toFixed(0)} ms; |cell - map| median ${a.med.toExponential(2)}, 95% ${a.p95.toExponential(2)}, r ${a.r.toFixed(5)}`);
@@ -113,14 +114,19 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
       let land = 0, rl = 0;
       for (let k = 0; k < g.N; k++) if (!D.outlet[k]) { land += g.area[k]; rl += D.rain[k] * g.area[k]; }
       // rain-weighted flow: the sum of all water equals the sum of rain x area
-      let tot = 0, atOut = 0; for (let k = 0; k < g.N; k++) { tot += D.rain[k] / window.PLANET_MODEL.rainTable().earthMean * g.area[k]; if (D.outlet[k]) atOut += D.flow[k]; }
-      return { menu: st.landRain, cells: rl / land, tropics: band(0, 10), subtropics: band(18, 32), mid: band(40, 60), polar: band(65, 90), tot, atOut };
+      let tot = 0, atOut = 0; for (let k = 0; k < g.N; k++) { tot += D.w[k] * g.area[k]; if (D.outlet[k]) atOut += D.flow[k]; }
+      // runoff (Budyko): the share of the rain that runs off, by area
+      const ratio = (a, b) => { let r = 0, p = 0; for (let k = 0; k < g.N; k++) { if (D.outlet[k]) continue; const la = Math.abs(Math.asin(g.pos[k * 3 + 1]) * 180 / Math.PI); if (la >= a && la < b) { r += D.runoff[k] * g.area[k]; p += D.rain[k] * g.area[k]; } } return p ? r / p : 0; };
+      return { menu: st.landRain, cells: rl / land, tropics: band(0, 10), subtropics: band(18, 32), mid: band(40, 60), polar: band(65, 90), tot, atOut,
+        run: { all: ratio(0, 90), tropics: ratio(0, 10), subtropics: ratio(18, 32), desert: (() => { let r = 0, p = 0; for (let k = 0; k < g.N; k++) if (!D.outlet[k] && D.rain[k] > 0 && D.rain[k] < 250) { r += D.runoff[k] * g.area[k]; p += D.rain[k] * g.area[k]; } return p ? r / p : 0; })() } };
     });
     console.log(`    rainfall: land ${rn.menu.toFixed(0)} mm (menu), ${rn.cells.toFixed(0)} mm (cells); tropics ${rn.tropics.toFixed(0)}, subtropics ${rn.subtropics.toFixed(0)}, 40-60° ${rn.mid.toFixed(0)}, polar ${rn.polar.toFixed(0)} mm`);
     check(rn.menu > 450 && rn.menu < 1200 && Math.abs(rn.cells - rn.menu) < 0.25 * rn.menu, `the Earth-like planet's land rainfall is Earth-like (Earth: 802 mm): ${rn.menu.toFixed(0)} mm`);
     // Earth's land: 0-10° about 1800 mm, 18-32° about 520, 40-60° about 550, polar about 300
     check(rn.tropics > rn.subtropics * 2 && rn.polar < rn.tropics / 2 && rn.mid > rn.subtropics * 0.7, "wet tropics, dry subtropics, mid-latitudes about as wet as the subtropics, dry poles");
-    check(Math.abs(rn.atOut - rn.tot) < 1e-6 * rn.tot, "all the rain reaches the sea");
+    check(Math.abs(rn.atOut - rn.tot) < 1e-6 * rn.tot, "all the runoff reaches the sea");
+    console.log(`    runoff: ${(rn.run.all * 100).toFixed(0)}% of the land's rain (Earth: about 35%); tropics ${(rn.run.tropics * 100).toFixed(0)}%, subtropics ${(rn.run.subtropics * 100).toFixed(0)}%, deserts (under 250 mm) ${(rn.run.desert * 100).toFixed(1)}%`);
+    check(rn.run.all > 0.2 && rn.run.all < 0.5 && rn.run.tropics > 0.25 && rn.run.subtropics < rn.run.tropics && rn.run.desert < 0.05, "the rain that runs off: Earth-like overall, almost none in deserts");
     await setP({ view: "rainfall" });
     const rv = await page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, W = c.docW, H = c.docH, A = c.readFloat(c.acc[0], 0, 0, W, H); let tan = 0, green = 0, n = 0;
       for (let i = 0; i < W * H; i += 5) { n++; const r = A[i * 4], g = A[i * 4 + 1], b = A[i * 4 + 2]; if (r > 0.7 && g > 0.55 && b < 0.6) tan++; if (g > r + 0.1 && g > b) green++; } return { tan: tan / n, green: green / n }; });
@@ -133,7 +139,7 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     const elev = () => page.evaluate(() => { const L = window.LAYERS; L.flush(); const c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], F = c.planetFields.get(id);
       const E = c.readFloat(F.E, 0, 0, window.PLANET_GPU.EW, window.PLANET_GPU.EH); let s = 0; for (let i = 0; i < E.length; i += 4) s += E[i]; return { s, st: window.PLANET_GPU.stats(c, d, id), E: Array.from(E.filter((_, i) => i % 4 === 0)) }; });
     const before = await elev();
-    await setP({ erosion: 0.5 });
+    await setP({ erosion: 0.6 });   // not the default 0.5, which the worker already did when the planet was made
     const pendingAtOnce = await page.evaluate(() => { window.LAYERS.flush(); return window.PLANET_GPU.erosionPending(); });
     check(pendingAtOnce, "the erosion is worked out in the background");
     const t0 = Date.now(); await waitEro(); const waited = Date.now() - t0;
@@ -141,7 +147,7 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
       if (!F.ero) return null;
       // the worker's result is the window's own
       const g = F.ero.cl.grid, h = new Float64Array(g.N); for (let k = 0; k < g.N; k++) h[k] = F.ero.cl.E[k * 4];
-      const r = window.EROSION.erode(g, h, { sea: F.ero.sea, strength: 0.5, rain: F.ero.cl.rain.w });
+      const r = window.EROSION.erode(g, h, { sea: F.ero.sea, strength: d.planets[id].erosion, rain: F.ero.cl.rain.w });
       let same = true; for (let k = 0; k < g.N; k++) if (r.delta[k] !== F.ero.delta[k]) { same = false; break; }
       let lo = 0; for (let k = 0; k < g.N; k++) lo = Math.min(lo, F.ero.delta[k]);
       const D = window.PLANET_GPU.drainage(c, d, id); let land = 0, lake = 0, lost = 0;
@@ -150,7 +156,7 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     check(!!er, `the erosion arrived after ${waited} ms`);
     const after = await elev();
     let lowered = 0, n = 0; for (let i = 0; i < after.E.length; i++) if (before.E[i] > 0.02) { n++; if (after.E[i] < before.E[i] - 0.01) lowered++; }
-    console.log(`    erosion 0.5: deepest cut ${er.lo.toFixed(3)}; ${(lowered / n * 100).toFixed(1)}% of the land lowered by more than 0.01; lakes ${(dr.lake * 100).toFixed(1)}% -> ${(er.lake * 100).toFixed(1)}% of the land`);
+    console.log(`    erosion 0.6: deepest cut ${er.lo.toFixed(3)}; ${(lowered / n * 100).toFixed(1)}% of the land lowered by more than 0.01; lakes ${(dr.lake * 100).toFixed(1)}% -> ${(er.lake * 100).toFixed(1)}% of the land`);
     check(er.same, "the worker's erosion is the same as the window's");
     check(lowered / n > 0.05, "the erosion lowers the land's valleys");
     check(Math.abs(after.st.land - before.st.land) < 0.002, `the land share holds: ${(before.st.land * 100).toFixed(2)}% -> ${(after.st.land * 100).toFixed(2)}%`);
@@ -159,6 +165,31 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     await setP({ view: "rivers" }); await mapShot("rivers-eroded");
     await setP({ view: "elevation" }); await mapShot("elevation-eroded");
     await setP({ view: "result" }); await mapShot("result-eroded");
+
+    // ---- rivers and lakes in the Ocean layer: water colour and roughness on the land, the sea untouched ----
+    const water = (riv) => page.evaluate((riv) => { const L = window.LAYERS, P = Object.values(L.doc.planets)[0]; L._debug.beforeChange(""); P.rivers = riv; L._debug.requestCompose(0); L.flush();
+      const c = L.composer, W = c.docW, H = c.docH; return { W, H, col: Array.from(c.readFloat(c.acc[0], 0, 0, W, H)), reg: Array.from(L.regions(256)) }; }, riv);
+    const w0 = await water(0), w1 = await water(15);
+    await mapShot("result-rivers");
+    let landPx = 0, changed = 0, seaChanged = 0, seaPx = 0;
+    for (let i = 0; i < w0.W * w0.H; i++) {
+      const d = Math.abs(w0.col[i * 4] - w1.col[i * 4]) + Math.abs(w0.col[i * 4 + 1] - w1.col[i * 4 + 1]) + Math.abs(w0.col[i * 4 + 2] - w1.col[i * 4 + 2]);
+      const sea = w0.col[i * 4 + 2] > w0.col[i * 4] + 0.02 && w0.col[i * 4 + 2] > w0.col[i * 4 + 1];   // the sea's blues, without rivers
+      if (sea) { seaPx++; if (d > 0.02) seaChanged++; } else { landPx++; if (d > 0.02) changed++; }
+    }
+    const lakeReg = w1.reg.filter((v, i) => v === 2 && w0.reg[i] !== 2).length;
+    const rd = await page.evaluate(() => { const L = window.LAYERS, c = L.composer, d = L.doc, id = Object.keys(d.planets)[0], r = window.PLANET_GPU.riverData(c, d, id), R = d.planets[id].radiusKm ?? 6371;
+      const D = window.PLANET_GPU.drainage(c, d, id), g = D.cells.grid; let hw = 0; for (let k = 0; k < g.N; k++) hw = Math.max(hw, r.hw[k]);
+      // the lakes that dry back: where evaporation beats the inflow, i.e. drier than the lakes that stay full
+      let dryRun = 0, dryN = 0, fullRun = 0, fullN = 0;
+      for (let k = 0; k < g.N; k++) { if (D.outlet[k] || !(D.level[k] > D.h[k] + 1e-9)) continue; const full = r.level[k] >= D.level[k] - 1e-9;
+        if (full) { fullRun += D.runoff[k]; fullN++; } else { dryRun += D.runoff[k]; dryN++; } }
+      return { widest: hw * 2 * R, lakes: r.lakes, terminal: r.terminal, dry: r.dry, share: r.lakeShare, dryRun: dryN ? dryRun / dryN : 0, fullRun: fullN ? fullRun / fullN : 0 }; });
+    console.log(`    rivers: ${(changed / landPx * 100).toFixed(1)}% of the land's pixels; widest ${rd.widest.toFixed(1)} km (the Amazon: 3.6 km); lakes ${(rd.share * 100).toFixed(2)}% of the land (Earth: about 1.8%), ${rd.terminal} of ${rd.lakes} terminal (${rd.dry} dry); runoff at the lakes kept ${rd.fullRun.toFixed(0)} mm, dried ${rd.dryRun.toFixed(0)} mm`);
+    check(changed / landPx > 0.003 && changed / landPx < 0.15 && seaChanged < seaPx * 0.002, `rivers and lakes on ${(changed / landPx * 100).toFixed(1)}% of the land; the sea untouched but at river mouths (${seaChanged} of ${seaPx} pixels)`);
+    check(rd.widest > 0.5 && rd.widest < 15, `the widest river is a real river's width: ${rd.widest.toFixed(1)} km`);
+    check(rd.share > 0.001 && rd.share < 0.03 && rd.terminal > 0 && rd.dryRun < rd.fullRun, "lakes as Earth has them: a few % of the land at most, the dry ones where little runs off");
+    check(lakeReg > 0, `lakes are water for Provinces (${lakeReg} cells of the region map)`);
     // an export doesn't wait for the worker: a new strength, at once
     const sync = await page.evaluate(() => { const L = window.LAYERS, c = L.composer, d = L.doc, P = Object.values(d.planets)[0];
       L._debug.beforeChange(""); P.erosion = 0.8; L._debug.requestCompose(0); L.flush();

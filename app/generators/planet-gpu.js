@@ -234,19 +234,61 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
   float on = ( uPView == 0 || uPView == 6 ) ? land : 0.0;
   k = Cov( on, 0.0, on, 0.0, 0.0 ); }`;
 
-const OCEAN = COMMON + `
+// The Ocean also draws the land's rivers and lakes (riverData, on a liquid world with Rivers above 0): the same water,
+// colour and roughness as the sea. A river runs from each cell's centre to its receiver's, as wide as its discharge
+// makes it (times the Rivers setting), its course wiggled by a noise about a cell across so it doesn't run straight;
+// thinner than a pixel it fades rather than breaking up. A lake fills its cells up to their spill height, so its shore
+// follows the land's own detail; flat on the height map like the sea.
+const OCEAN = COMMON + window.ICOGRID.glsl() + `
 uniform vec3 uSeedOff;
 uniform float uFlatten, uDeepAt, uFluidRough; uniform vec3 uFluidEm;
+uniform sampler2D uRivA, uRivB, uLake, uRivPos; uniform float uRivOn, uRivW;
+float segDist( vec3 P, vec3 a, vec3 b ) { vec3 ab = b - a; float t = clamp( dot( P - a, ab ) / max( dot( ab, ab ), 1e-14 ), 0.0, 1.0 ); return length( P - a - ab * t ); }
+// a cell's segments: to its receiver (A.x, half width A.y) and from its three biggest tributaries (A.z, B.x, B.z)
+float riverCov( vec3 P, float px ) {
+  ivec3 c; vec3 w; icoLocate( P, c, w ); float cov = 0.0;
+  for( int i = 0; i < 3; ++i ) {
+    int k = c[i]; vec4 A = icoFetch( uRivA, k ), B = icoFetch( uRivB, k ); vec3 pk = icoFetch( uRivPos, k ).xyz;
+    vec4 to = vec4( A.x, A.z, B.x, B.z ), hw = vec4( A.y, A.w, B.y, B.w ) * uRivW;
+    for( int j = 0; j < 4; ++j ) {
+      if( to[j] < 0.0 || hw[j] < px * 0.03 ) continue;
+      float d = segDist( P, pk, icoFetch( uRivPos, int( to[j] ) ).xyz ), r = max( hw[j], 0.5 * px );
+      cov = max( cov, min( hw[j] / ( 0.5 * px ), 1.0 ) * smoothstep( r + 0.5 * px, r - 0.5 * px, d ) ); } }
+  return cov; }
+// the lake level of the cells around (-9: none) and how far into lake cells P is
+vec2 lakeAt( vec3 P ) {
+  ivec3 c; vec3 w; icoLocate( P, c, w );
+  vec4 a = icoFetch( uLake, c.x ), b = icoFetch( uLake, c.y ), d = icoFetch( uLake, c.z );
+  return vec2( max( a.x, max( b.x, d.x ) ), a.y * w.x + b.y * w.y + d.y * w.z ); }
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   float h = a.a, aa = max( fwidth( h ) * 0.75, 1e-6 );
   float wt = uFluid > 0.5 ? smoothstep( uFluidH + aa, uFluidH - aa, h ) : 0.0;
   float depth = ( uFluidH - h ) / max( uSeaDepth, 1e-4 );
   vec3 col = gradient( clamp( depth / max( uFluidE + 1.0, 0.05 ), 0.0, 1.0 ) );
   vec3 em = uFluid > 2.5 ? uFluidEm : vec3( 0.0 );
-  m = Mat( col, uFlatten > 0.5 ? max( h, uFluidH ) : h, uFluidRough, 0.0, em, 0.0 );
-  if( uPView != 0 && uPView != 6 ) wt = 0.0;
-  k = Cov( wt, uFlatten > 0.5 ? wt : 0.0, wt, wt, 0.0 );
-  if( wt > 0.5 ) gRegion = uFluid < 1.5 ? ( depth > uDeepAt ? 3.0 : 2.0 ) : uFluid < 2.5 ? 4.0 : 5.0; }`;
+  float hOut = uFlatten > 0.5 ? max( h, uFluidH ) : h, hCov = uFlatten > 0.5 ? wt : 0.0, water = wt, lake = 0.0;
+  float e = elevOfH( h ), aaE = max( fwidth( e ) * 0.75, 1e-6 ), px = max( length( dFdx( P ) ), length( dFdy( P ) ) );   // before any branch
+  if( uRivOn > 0.5 && wt < 0.999 ) {
+    vec2 lk = lakeAt( P );
+    if( lk.x > -5.0 ) {
+      // the shore where the land meets the level, leaning toward the lake cells (about the relief detail's size), so a
+      // shallow lake's floor detail doesn't break it into specks
+      float dz = lk.x - e + 0.03 * ( lk.y - 0.5 );
+      lake = smoothstep( 0.02, 0.15, lk.y ) * smoothstep( -aaE, aaE, dz );
+      float lh = uDatum + lk.x * uLandRelief;
+      col = mix( col, gradient( clamp( ( lh - h ) / max( uSeaDepth, 1e-4 ) / max( uFluidE + 1.0, 0.05 ) + 0.03, 0.0, 1.0 ) ), lake * ( 1.0 - wt ) );
+      if( uFlatten > 0.5 ) { hOut = max( hOut, mix( h, lh, step( 0.0, lake - 1e-3 ) ) ); hCov = max( hCov, lake ); } }
+    float s = 1.2 / float( uIcoN ); vec3 q = P / s + uSeedOff;
+    vec3 Pw = normalize( P + 0.6 * s * vec3( fbm( q, 3, 2.0, 0.5 ), fbm( q + vec3( 3.7, 1.1, 5.9 ), 3, 2.0, 0.5 ), fbm( q + vec3( 8.2, 6.4, 2.6 ), 3, 2.0, 0.5 ) ) );
+    float riv = riverCov( Pw, px ) * ( 1.0 - max( wt, lake ) );
+    col = mix( col, gradient( 0.08 ), riv );
+    water = max( max( wt, lake ), riv + max( wt, lake ) ); }
+  water = min( water, 1.0 );
+  m = Mat( col, hOut, uFluidRough, 0.0, em, 0.0 );
+  if( uPView != 0 && uPView != 6 ) { water = 0.0; wt = 0.0; hCov = 0.0; }
+  k = Cov( water, hCov, water, wt, 0.0 );
+  if( wt > 0.5 ) gRegion = uFluid < 1.5 ? ( depth > uDeepAt ? 3.0 : 2.0 ) : uFluid < 2.5 ? 4.0 : 5.0;
+  else if( lake > 0.5 ) gRegion = 2.0; }`;
 
 const ICE = COMMON + `
 uniform vec3 uSeedOff;
@@ -554,24 +596,30 @@ function worker() {
 // ---------- rainfall on the cells ----------
 // Each cell's annual rainfall (mm): Earth's land rainfall for its climate (WorldClim, planet-model.js rainAt) at its
 // temperature (the climate's, lapsed to the cell's height) and relative humidity, times the share that falls as
-// running water (rainShare: none on a dry, lava or airless world). Drainage and erosion weigh each cell's water by it,
-// as a fraction of Earth's land mean, so an Earth-like planet erodes about as before and wet regions carry the big
-// rivers. Cached on the cells.
+// running water (rainShare: none on a dry, lava or airless world). What runs off is what evaporation leaves: Budyko's
+// curve from the ratio of potential evaporation to rain (a desert loses about 99% of its rain, the wet tropics two
+// thirds; Earth's land about 65%). Drainage and erosion weigh each cell's water by its runoff, as a share of Earth's
+// mean (RUNOFF x 802 mm), so an Earth-like planet erodes about as before, wet regions carry the big rivers and deserts
+// barely erode. Cached on the cells.
+const RUNOFF = 0.35;   // Earth's land: about 280 mm of its 802 mm runs off
+// potential (open-water) evaporation, mm a year: about 1800 at 25 C and 300 at 0 in middling air, more in dry air
+const evapMm = (T, rh) => Math.min(2000, Math.max(50, 60 * (T + 5))) * (0.4 + 1.6 * (1 - Math.min(1, Math.max(0, rh))));
+const budyko = (phi) => phi <= 0 ? 0 : Math.sqrt(phi * Math.tanh(1 / phi) * (1 - Math.exp(-phi)));   // evaporation / rain
 function cellRain(c, P, F, cl) {
   if (cl.rain) return cl.rain;
-  const g = cl.grid, mm = new Float64Array(g.N), share = M.rainShare(P), RT = M.rainTable();
-  if (share > 0 && RT) {
-    const C = c.readFloat(F.C, 0, 0, CW, CH), lapse = P.lapse ?? -5.5, pk = P.peakKm ?? 8.8;
-    for (let k = 0; k < g.N; k++) {
-      const [u, v] = g.uv(k), x = u * CW - 0.5, y = Math.min(CH - 1.001, Math.max(0, v * CH - 0.5)), x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
-      const at = (ch) => { const p = (xx, yy) => C[(yy * CW + ((xx % CW) + CW) % CW) * 4 + ch];
-        return (p(x0, y0) * (1 - fx) + p(x0 + 1, y0) * fx) * (1 - fy) + (p(x0, y0 + 1) * (1 - fx) + p(x0 + 1, y0 + 1) * fx) * fy; };
-      mm[k] = share * M.rainAt(at(0) + lapse * Math.max(cl.E[k * 4], 0) * pk, at(1));
-    }
+  const g = cl.grid, mm = new Float64Array(g.N), run = new Float64Array(g.N), pet = new Float64Array(g.N), T = new Float32Array(g.N), rh = new Float32Array(g.N), share = M.rainShare(P), RT = M.rainTable();
+  const C = c.readFloat(F.C, 0, 0, CW, CH), lapse = P.lapse ?? -5.5, pk = P.peakKm ?? 8.8;
+  for (let k = 0; k < g.N; k++) {
+    const [u, v] = g.uv(k), x = u * CW - 0.5, y = Math.min(CH - 1.001, Math.max(0, v * CH - 0.5)), x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    const at = (ch) => { const p = (xx, yy) => C[(yy * CW + ((xx % CW) + CW) % CW) * 4 + ch];
+      return (p(x0, y0) * (1 - fx) + p(x0 + 1, y0) * fx) * (1 - fy) + (p(x0, y0 + 1) * (1 - fx) + p(x0 + 1, y0 + 1) * fx) * fy; };
+    T[k] = at(0) + lapse * Math.max(cl.E[k * 4], 0) * pk; rh[k] = at(1);
+    pet[k] = evapMm(T[k], rh[k]);
+    if (share > 0 && RT) { mm[k] = share * M.rainAt(T[k], rh[k]); run[k] = mm[k] > 0 ? mm[k] * Math.max(0, 1 - budyko(pet[k] / mm[k])) : 0; }
   }
   const w = new Float64Array(g.N), mean = RT ? RT.earthMean : 1;
-  for (let k = 0; k < g.N; k++) w[k] = mm[k] / mean;
-  return (cl.rain = {mm, w});
+  for (let k = 0; k < g.N; k++) w[k] = run[k] / (RUNOFF * mean);
+  return (cl.rain = {mm, run, pet, w, T, rh, mean});
 }
 
 function erosionFor(c, id, P, F, tl, fk) {
@@ -609,7 +657,7 @@ const erosionPending = () => eroWait.size > 0;
 
 // ---------- drainage (drainage.js) on those cells ----------
 // Where water goes on the planet: the sea takes it away (on a dry world, the basins below the datum do); depressions
-// fill to their spill height as lakes. Each cell's water is its area x its rainfall (cellRain). Cached with the
+// fill to their spill height as lakes. Each cell's water is its area x its runoff (cellRain). Cached with the
 // cells. The view's texture over the cells: log10 of the cells upstream (the cell's own included), lake depth (e),
 // 1 for the sea, the cell's height.
 function drainage(c, doc, id, n = ERO_N) {
@@ -621,7 +669,7 @@ function drainage(c, doc, id, n = ERO_N) {
   for (let k = 0; k < g.N; k++) h[k] = ero ? ero.h[k] : cl.E[k * 4];
   const rain = cellRain(c, P, F, cl);
   const d = D.drain(g, h, {sea: fe, rain: rain.w});
-  d.rain = rain.mm; d.cells = cl; d.seaE = fe; d.h = h; d.dk = dk;
+  d.rain = rain.mm; d.runoff = rain.run; d.w = rain.w; d.cells = cl; d.seaE = fe; d.h = h; d.dk = dk;
   return (cl.drain = d);
 }
 function riverTex(c, doc, id) {
@@ -637,6 +685,77 @@ function riverTex(c, doc, id) {
   c.planetRiv.set(id, d.tex);
   return d.tex;
 }
+
+// ---------- rivers and lakes for the Ocean layer ----------
+// Each river's width from its discharge: the water running off the cells upstream (cellRain), and Leopold & Maddock's
+// hydraulic geometry, width about 8 m x sqrt(Q in
+// m3/s): the Amazon (about 200,000 m3/s) 3.6 km, the Mississippi 1 km. Kept as half widths in radians; the Rivers
+// setting scales them (Earth's are a pixel or less even on an 8192 map).
+// Lakes: a depression fills to its spill height only if the water running into it outweighs what its surface
+// evaporates (evapMm). Otherwise it is a terminal lake
+// (the Caspian, the Dead Sea, Lake Eyre) covering only the share of its floor the inflow can keep wet, from the lowest
+// up, and the rivers below it carry none of that water; a dry one is a bare salt flat.
+const WIDTH_M = 8;
+function lakeBalance(d) {
+  const g = d.cells.grid, N = g.N, R = d.cells.rain, lvl = Float64Array.from(d.level), flow = Float64Array.from(d.flow);
+  const isLake = (k) => !d.outlet[k] && d.level[k] > d.h[k] + 1e-9, comp = new Int32Array(N).fill(-1), lakes = [];
+  for (let s = 0; s < N; s++) {
+    if (comp[s] >= 0 || !isLake(s)) continue;
+    const cells = [s], id = lakes.length; comp[s] = id;
+    for (let i = 0; i < cells.length; i++) { const k = cells[i]; for (let j = 0; j < 6; j++) { const q = g.nb[k * 6 + j]; if (q >= 0 && comp[q] < 0 && isLake(q) && Math.abs(d.level[q] - d.level[k]) < 1e-6) { comp[q] = id; cells.push(q); } } }
+    let exit = -1; for (const k of cells) if (d.recv[k] < 0 || comp[d.recv[k]] !== id) exit = k;
+    lakes.push({cells, exit});
+  }
+  const at = new Int32Array(N); for (let i = 0; i < N; i++) at[d.stack[i]] = i;
+  lakes.sort((a, b) => at[b.exit] - at[a.exit]);   // upstream lakes first: a terminal lake starves those below it
+  let terminal = 0, dry = 0;
+  for (const L of lakes) {
+    let A = 0, ev = 0; for (const k of L.cells) { A += g.area[k]; ev += g.area[k] * R.pet[k] / (RUNOFF * R.mean); }   // in the flow's units
+    const f = L.exit >= 0 ? flow[L.exit] / Math.max(ev, 1e-30) : 1;
+    if (f >= 1) continue;
+    terminal++;
+    const cs = L.cells.slice().sort((a, b) => d.h[a] - d.h[b]); let acc = 0, top = -Infinity;
+    for (const k of cs) { if (acc + 0.5 * g.area[k] > f * A) break; acc += g.area[k]; top = d.h[k]; }
+    for (const k of cs) lvl[k] = d.h[k] < top + 1e-12 && acc > 0 ? Math.max(top, d.h[k] + 1e-9) : d.h[k];
+    if (!(acc > 0)) dry++;
+    const out = flow[L.exit]; for (let x = L.exit; x >= 0; x = d.recv[x]) flow[x] = Math.max(0, flow[x] - out);
+  }
+  return {level: lvl, flow, lakes: lakes.length, terminal, dry};
+}
+function riverData(c, doc, id) {
+  const d = drainage(c, doc, id);
+  if (!d) return null;
+  if (!d.rivData) {
+    const P = doc.planets[id], g = d.cells.grid, N = g.N, R = P.radiusKm ?? 6371, RT = M.rainTable(), mean = RT ? RT.earthMean : 800;
+    const lb = lakeBalance(d), flow = lb.flow, level = lb.level;
+    const toQ = R * R * 1e6 * (RUNOFF * mean / 1000) / 3.156e7;   // flow (sr x runoff / Earth's mean runoff) -> m3/s
+    const hw = new Float32Array(N);
+    for (let k = 0; k < N; k++) hw[k] = d.outlet[k] ? 0 : 0.5 * WIDTH_M * Math.sqrt(flow[k] * toQ) / 1000 / R;
+    const up = new Int32Array(N * 3).fill(-1);   // the three biggest tributaries
+    for (let q = 0; q < N; q++) {
+      const r = d.recv[q]; if (r < 0 || d.outlet[q]) continue;
+      for (let j = 0; j < 3; j++) { const o = up[r * 3 + j]; if (o < 0 || flow[q] > flow[o]) { for (let m = 2; m > j; m--) up[r * 3 + m] = up[r * 3 + m - 1]; up[r * 3 + j] = q; break; } }
+    }
+    const A = new Float32Array(N * 4), B = new Float32Array(N * 4), Lk = new Float32Array(N * 4);
+    const w = (q) => q < 0 ? 0 : hw[q];
+    for (let k = 0; k < N; k++) {
+      const u0 = up[k * 3], u1 = up[k * 3 + 1], u2 = up[k * 3 + 2];
+      A.set([d.recv[k] >= 0 && !d.outlet[k] ? d.recv[k] : -1, hw[k], u0, w(u0)], k * 4);
+      B.set([u1, w(u1), u2, w(u2)], k * 4);
+      const lake = !d.outlet[k] && level[k] > d.h[k] + 1e-9;
+      Lk.set([lake ? level[k] : -9, lake ? 1 : 0, 0, 0], k * 4);
+    }
+    const IG = window.ICOGRID, mk = (f) => c.tex(IG.TEX_W, IG.texRows(N), 'rgba32f', IG.texData(g, f, 4), {nearest: true});
+    c.planetRivD = c.planetRivD || new Map();
+    const old = c.planetRivD.get(id); if (old) { c.free(old.A); c.free(old.B); c.free(old.L); }
+    let la = 0, land = 0; for (let k = 0; k < N; k++) if (!d.outlet[k]) { land += g.area[k]; if (level[k] > d.h[k] + 1e-9) la += g.area[k]; }
+    d.rivData = {A: mk(A), B: mk(B), L: mk(Lk), pos: cellPosTex(c, g), hw, flow, level, lakes: lb.lakes, terminal: lb.terminal, dry: lb.dry, lakeShare: la / land};
+    c.planetRivD.set(id, d.rivData);
+  }
+  return d.rivData;
+}
+// not while the erosion is still being worked out: the land before it holds far more water in its hollows
+const riversOn = (P, F) => (P.rivers ?? 0) > 0 && P.fluid === 'liquid' && !(F && F.eroMissing);
 
 // ---------- binding ----------
 function common(c, doc, L, F) {
@@ -680,6 +799,9 @@ const BINDS = {
   planetOcean(c, doc, L, F) {
     const P = common(c, doc, L, F);
     c.u1f('uFlatten', P.flatten === false ? 0 : 1); c.u1f('uDeepAt', P.deepAt ?? 0.15); c.u1f('uFluidRough', P.fluidRough ?? 0.15);
+    const rd = riversOn(P, F) && c.planetRivD && c.planetRivD.get(L.params.planet);
+    c.u1f('uRivOn', rd ? 1 : 0); c.u1f('uRivW', P.rivers ?? 0); c.u1i('uIcoN', ERO_N);
+    c.sampler('uRivA', rd ? rd.A : c.zero); c.sampler('uRivB', rd ? rd.B : c.zero); c.sampler('uLake', rd ? rd.L : c.zero); c.sampler('uRivPos', rd ? rd.pos : c.zero);
     c.u3f('uFluidEm', hex3(P.fluidEmissive || '#000000').map(v => v * (P.fluidGlow ?? 1)));
     c.gradient(P.fluidGradient);
   },
@@ -713,9 +835,10 @@ for (const [k, t] of Object.entries(TYPES)) {
   G[k] = {
     label: t.label, icon: t.icon, hidden: true, guide: !!t.guide, planet: true,
     glsl: t.glsl,
-    prepare: (c, doc, L) => {   // the Rivers view's drainage is worked out here, before the layer's program is bound
+    prepare: (c, doc, L) => {   // the drainage (the Rivers view, the Ocean's rivers) is worked out here, before the layer's program is bound
       const F = fields(c, doc, L), P = planetOf(doc, L);
       if (F && k === 'planetTerrain' && P && P.view === 'rivers') riverTex(c, doc, L.params.planet);
+      if (F && k === 'planetOcean' && P && riversOn(P, F)) riverData(c, doc, L.params.planet);
       return F; },
     bind: (c, doc, L, F) => { if (F) BINDS[k](c, doc, L, F); else c.u1f('uOpacity', 0); },   // no settings: the layer changes nothing
     specs: (H, l) => [editRow(H), {t: 'n', l: 'Every setting of the planet is in its menu. This layer\'s blend, opacity, mask and region work as on any layer.'}],
@@ -753,5 +876,5 @@ function stats(c, doc, id) {
 }
 
 if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)
-window.PLANET_GPU = {ORDER, makeGroup, stats, fields, cells, drainage, erosionPending, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
+window.PLANET_GPU = {ORDER, makeGroup, stats, riverData, lakeBalance, fields, cells, drainage, erosionPending, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
 })();

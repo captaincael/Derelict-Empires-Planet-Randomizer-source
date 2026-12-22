@@ -83,7 +83,7 @@ The elevation model, no longer its own button. It builds the surface's elevation
 
 Templates: **Planet: <preset>** for each preset.
 
-### The icosahedral grid, drainage, erosion and the Rivers view
+### The icosahedral grid, drainage, erosion, rivers and lakes
 `app/icogrid.js` divides the sphere into 10 n² + 2 cells for work that runs on cells rather than map pixels. Each icosahedron face is cut into n² triangles and the points are projected onto the sphere. 12 cells have 5 neighbours, every other cell has 6, and each cell's area is its Voronoi area. The largest cell is about twice the smallest; on the 512 × 256 map a polar pixel is a hundredth the size of an equatorial one. At n = 128 there are 163,842 cells about 0.55° apart, built in about 0.3 s.
 Any point on the sphere falls exactly in one lattice triangle, whose weights interpolate a field over the cells. The GLSL from `glsl()` (`icoLocate`, `icoSample`) does the same arithmetic, so a field worked out on the cells can be drawn at any export size with no seam.
 `PLANET_GPU.cells(composer, doc, planetId, n = 128)` works out the Terrain's elevation at every cell: the same shader code as the elevation map, run at each cell's centre, so there's no resampling and no squeeze at the poles. It returns the grid and 4 floats per cell, as in the map: elevation after the hypsometry, continentality, elevation before it, mountain ground. It follows the land guide and keeps the land and mountain shares. Earth detail and craters are left out because they are finer than the cells. The result is cached with the planet's fields, so it is redone only when an elevation setting or the guide changes. At n = 128 that takes about 25 ms, plus about 1 s to compile the shader the first time.
@@ -91,24 +91,32 @@ Any point on the sphere falls exactly in one lattice triangle, whose weights int
 **Drainage** (`app/drainage.js`, plain JS): where water goes on the cells, by published methods.
 - **Fill:** Priority-Flood with ε (Barnes, Lehman & Mulla 2014). Depressions fill to their spill height as lakes, and every cell gets a way down to the sea.
 - **Receivers:** each cell drains to its steepest neighbour.
-- **Flow:** a stack ordered from the outlets upstream (Braun & Willett 2013) adds up each cell's area × rain.
-`PLANET_GPU.drainage(composer, doc, planetId)` runs it on the planet's cells, with the sea as the outlet (on a dry world, the basins below the datum). Each cell's water is its area × its rainfall. It takes about 60 ms at n = 128 and is cached with the cells. On the Earth-like preset every land cell reaches the sea, lakes cover about 9% of the land (filled depressions in uneroded terrain; erosion and a water balance will shrink them), and the biggest basin drains about 5% of the land (the Amazon: 4.7% of Earth's).
-**Erosion** (`app/erosion.js`; the **Erosion** setting in the Relief tab, 0 by default, so older planets look as they did): stream-power incision, solved implicitly down each drainage path (Braun & Willett 2013), for 16 rounds, draining the land again each round.
+- **Flow:** a stack ordered from the outlets upstream (Braun & Willett 2013) adds up each cell's area × its water.
+`PLANET_GPU.drainage(composer, doc, planetId)` runs it on the planet's cells, with the sea as the outlet (on a dry world, the basins below the datum). Each cell's water is its area × its runoff (see Rainfall). It takes about 60 ms at n = 128 and is cached with the cells. On the Earth-like preset every land cell reaches the sea, lakes cover about 9% of the land (filled depressions in uneroded terrain; erosion and the lakes' water balance shrink them), and the biggest basin drains about 5% of the land (the Amazon: 4.7% of Earth's).
+**Erosion** (`app/erosion.js`; the **Erosion** setting in the Relief tab: 0.5 for new planets; a saved planet without it stays at 0, so it looks as it did): stream-power incision, solved implicitly down each drainage path (Braun & Willett 2013), for 16 rounds, draining the land again each round.
 - The sea's level is the base level, so the coastline stays.
 - Lakes aren't cut, but their rims are, so lakes drain.
 - Afterwards the eroded land is put back on its own height distribution by rank, so the Earth hypsometry, the land share and the mountain share hold, and rivers still run downhill.
 - The result is a height change per cell. It is added to the land wherever the elevation is drawn (the planet's fields and the Terrain layer, at any export size), so pixel detail and the coastline stay.
 - It runs in a Web Worker (`app/erosion-worker.js`, about 1 s at n = 128). The planet shows without erosion until the result arrives. Exports work it out at once.
-- At 0.5 on the Earth-like preset, lakes fall from 9% of the land to 2% (Earth's: about 2%).
+- At 0.6 on the Earth-like preset, lakes fall from 9% of the land to 3.5%. Deserts barely erode, as little runs off there.
 - It is drawn smoothly (`icoSmooth` in `icogrid.js`): each cell's change is carried along its own gradient (least squares over its neighbours) to the pixel, and the three corners' estimates are blended by their squared weights. The slope jump at the cell triangles' edges is about 1% of a straight-line blend's, so the normal map shows no facets at export sizes.
 - Known limit: valleys turn in 60° steps, because water moves from cell to neighbouring cell.
 **Rainfall:** each place gets Earth's land rainfall for its climate: WorldClim's median annual precipitation at its mean temperature (lapsed to its height) and relative humidity (`climate.rain` in the priors, from `scripts/planetdata/precipitation.py`).
 - Only liquid water runs off: an ice world gets a quarter, and a dry, lava or airless world gets none (no rivers, no fluvial erosion).
-- Drainage and erosion weigh water by it, as a share of Earth's land mean (802 mm), so wet regions carry the big rivers and deserts have few.
+- What runs off is what evaporation leaves, by Budyko's curve from the ratio of potential evaporation to rain. Potential evaporation is about 1800 mm a year at 25 °C and 300 at 0 °C, and more in dry air. On the Earth-like preset 36% of the land's rain runs off (Earth: about 35%): 41% in the wet tropics, 2% in deserts under 250 mm.
+- Drainage and erosion weigh water by runoff, as a share of Earth's mean (35% of 802 mm), so wet regions carry the big rivers and deserts have few.
 - On the Earth-like preset the land averages about 700 mm: about 1500 mm within 10° of the equator, 490 mm in the subtropics, 410 mm near the poles.
 - The climate it comes from is worked out before erosion (erosion needs the rain; it moves no coast), and the elevation is drawn again with the erosion.
 - The **Rainfall** view shows it (desert tan under 250 mm, green from about 500, blue-green over 2000), and the menu's numbers give the land's mean.
 **Rivers** in the Planet menu's view list shows the drainage: land in grey by height, channels where more than about 30 cells drain through, and lakes in pale blue.
+
+**Rivers and lakes on the planet** (`riverData` in `planet-gpu.js`; **Rivers and lakes** in the Oceans tab, on liquid worlds): the Ocean layer draws them with the sea's water colour and roughness, so they show in the colour and roughness maps over the land cover, and under the ice.
+- **Width** comes from the discharge (the runoff from the cells upstream) by Leopold & Maddock's hydraulic geometry, about 8 m × √(Q in m³/s): the Amazon 3.6 km, the Mississippi 1 km. The setting multiplies it: Earth's real widths are a pixel or less even on an 8192 map. New planets use 15; 0 turns rivers and lakes off, and a saved planet without the setting has none, so it looks as it did. Rivers thinner than a pixel fade rather than break up.
+- **Course:** each river runs from a cell's centre to its receiver's, with its three biggest tributaries drawn at each cell. A noise about a cell across bends the course, so rivers meander instead of running in 60° steps.
+- **Lakes:** a depression fills to its spill height only if the runoff into it outweighs what its surface evaporates. Otherwise it is a terminal lake (the Caspian, the Dead Sea) covering only the share of its floor the inflow keeps wet, from the lowest up, and the rivers below it carry none of that water; a dry one is a bare salt flat. The shore is where the land's detail meets the lake's level, so it follows the relief; lakes are flat on the height map, like the sea, and water (region 2) for Provinces.
+- On the Earth-like preset (Erosion 0.6) lakes cover 0.5% of the land (Earth: about 1.8%), and 129 of 158 lakes are terminal. The widest river is 1.8 km.
+- Nothing is drawn while the erosion is still being worked out: the land before it holds far more water in its hollows. Exports work both out at once. Rivers add about 5–10% to an export's time.
 
 ## What's the same
 - **Export, Send to UE5, Batch:** they work as before. Batch now uses new seeds, or a random template, for each planet.
@@ -169,7 +177,7 @@ node test/topobathy.js [dir]  # the planet's elevation: land share, dry worlds, 
 node test/priors.js      # (in npm test) the Earth priors and the climate curves
 node test/icogrid.js     # (in npm test) the icosahedral grid: cells, neighbours, areas, placing points, sampling
 node test/icogrid-gpu.js # the grid's GLSL against the JS, in a hidden Electron window
-node test/cells.js [dir] # the planet's elevation on the grid (agrees with the map, shares, cache, seed, land guide), its drainage, rainfall, the Rivers and Rainfall views, erosion (worker, shares kept, exports, 0 = unchanged)
+node test/cells.js [dir] # the planet's elevation on the grid (agrees with the map, shares, cache, seed, land guide), its drainage, rainfall and runoff, the Rivers and Rainfall views, erosion (worker, shares kept, exports, 0 = unchanged), rivers and lakes in the result (land only, widths, lakes' water balance, Provinces' water)
 node test/drainage.js    # (in npm test) drainage: every cell reaches an outlet, lakes fill to their spill height, water is kept
 node test/erosion.js     # (in npm test) erosion: valleys, lakes drain, coast and height distribution kept, coarse and fine grids alike
 node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer): layers, painting, masks, undo, save/open, exports; scratch project + profile
