@@ -83,6 +83,10 @@ The elevation model, no longer its own button. It builds the surface's elevation
 
 Templates: **Planet: <preset>** for each preset.
 
+### The icosahedral grid (for drainage and erosion, not yet used)
+`app/icogrid.js` divides the sphere into 10 n² + 2 cells for work that runs on cells rather than map pixels. Each icosahedron face is cut into n² triangles and the points are projected onto the sphere. 12 cells have 5 neighbours, every other cell has 6, and each cell's area is its Voronoi area. The largest cell is about twice the smallest; on the 512 × 256 map a polar pixel is a hundredth the size of an equatorial one. At n = 128 there are 163,842 cells about 0.55° apart, built in about 0.3 s.
+Any point on the sphere falls exactly in one lattice triangle, whose weights interpolate a field over the cells. The GLSL from `glsl()` (`icoLocate`, `icoSample`) does the same arithmetic, so a field worked out on the cells can be drawn at any export size with no seam.
+
 ## What's the same
 - **Export, Send to UE5, Batch:** they work as before. Batch now uses new seeds, or a random template, for each planet.
 - **Provinces tab:** land and sea come from the layers' regions. Colony files come from the project's `data/colony_import`, and the terrain list from `data/Colony_Management/Terrain`.
@@ -140,6 +144,8 @@ node test/civ.js [dir]        # the Civilisation generator: the button, Earth's 
 node test/planet.js [dir]     # the Planet menu: one press, the climate (Earth-like numbers), tilt, presets, Randomize, Cancel, save/open, strip exports, Topobathy migration
 node test/topobathy.js [dir]  # the planet's elevation: land share, dry worlds, fluids, the land guide, undo, save/open
 node test/priors.js      # (in npm test) the Earth priors and the climate curves
+node test/icogrid.js     # (in npm test) the icosahedral grid: cells, neighbours, areas, placing points, sampling
+node test/icogrid-gpu.js # the grid's GLSL against the JS, in a hidden Electron window
 node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer): layers, painting, masks, undo, save/open, exports; scratch project + profile
 npm run build-win        # then copy dist/...-win32-x64 over Tools/Derelict-Empires-Planet-Studio-6.0-win64
 node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
@@ -162,6 +168,7 @@ node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
   - `layers-ui.js`: the layer editor (templates, panels, painting, undo, documents).
   - `generators/`: generator layer types: `topobathy.js` (elevation), `planet-model.js` (settings, presets, climate curves), `planet-gpu.js` (the planet's fields and layers).
   - `planet-menu.js`: the Planet menu.
+  - `icogrid.js`: the icosahedral grid (cells, neighbours, areas, point lookup; the same lookup in GLSL).
   - `data/`: the Earth priors and the GEBCO detail atlas.
   - `engine-render.js`: the engine's render (graph compiler, PBS, sky, tone mapping).
   - `hyperborea-ui.js`: the Hyperborea tab.

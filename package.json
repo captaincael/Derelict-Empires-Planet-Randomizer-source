@@ -8,7 +8,7 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node test/engine.js && node test/hyperborea.js && node test/render.js && node test/docfile.js && node test/priors.js",
+    "test": "node test/engine.js && node test/hyperborea.js && node test/render.js && node test/docfile.js && node test/priors.js && node test/icogrid.js",
     "parity": "node test/parity.js",
     "build-win": "electron-packager . \"Derelict Empires Planet Studio\" --platform=win32 --arch=x64 --icon=icon.ico --out=dist --overwrite --ignore=^/dist --ignore=^/test --ignore=^/node_modules --ignore=^/scripts"
   },
