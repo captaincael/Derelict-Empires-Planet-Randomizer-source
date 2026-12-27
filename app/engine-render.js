@@ -354,7 +354,7 @@ function fragmentShader(c, air, shell) {
   return `#version 300 es
 precision highp float;
 in vec2 v; out vec4 o;
-uniform vec2 res; uniform float camYaw, spinYaw, pitch, zoom, timeS;
+uniform vec2 res; uniform float camYaw, spinYaw, pitch, zoom, timeS, cloudT;
 uniform vec3 Lstar, Cstar, Lsun, Csun;        // world: direction towards the light; its colour x power (x attenuation)
 uniform vec3 ambUp, ambLo, ambDir;             // hemisphere ambient (world direction)
 uniform float ev, satur, contr, toneMap, skyK;
@@ -412,7 +412,7 @@ ${c.normal === 'slot' ? `  { vec4 t = hbSamp${c.normalMap}( tc ); vec2 xy = t.xy
     N = normalize( T * ts.x - Nth * ts.y + n * ts.z ); }                                  // binormal +V: DirectX` : ''}
   vec3 V = vec3( 0.0, 0.0, 1.0 );
   mat3 Rt = transpose( Rc );
-  vec2 hbUV0 = tc; float hbTimeS = timeS;
+  vec2 hbUV0 = tc; float hbTimeS = cloudT;
   vec3 hbNormalWS = normalize( Rt * N ), hbWorldPos = Rt * n, hbCameraVector = Rt * V;
   vec3 hbBase, hbEmissive, hbTS = vec3( 0.0, 0.0, 1.0 ); float hbMetal, hbRough, hbOpacity, hbMask;
 ${c.body}
@@ -442,7 +442,7 @@ vec3 atmosphere( vec2 uv, mat3 Rc ) {
   float lon = atan( p.z, p.x ); if( lon < 0.0 ) lon += 2.0 * PI;
   vec2 hbUV0 = vec2( lon / ( 2.0 * PI ), 0.5 - asin( clamp( p.y, -1., 1. ) ) / PI );
   gDX = dFdx( hbUV0 ); gDY = dFdy( hbUV0 ); gDX.x -= round( gDX.x ); gDY.x -= round( gDY.x );
-  mat3 Rt = transpose( Rc ); float hbTimeS = timeS;
+  mat3 Rt = transpose( Rc ); float hbTimeS = cloudT;
   vec3 hbNormalWS = normalize( Rt * n ), hbWorldPos = Rt * n, hbCameraVector = Rt * vec3( 0.0, 0.0, 1.0 );
   vec4 hbLightVector = vec4( Lstar, starP ), hbSunVector = vec4( Lsun, sunP );
   vec3 hbBase, hbEmissive, hbTS = vec3( 0.0, 0.0, 1.0 ); float hbMetal, hbRough, hbOpacity, hbMask;

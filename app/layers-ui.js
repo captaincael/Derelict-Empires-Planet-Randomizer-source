@@ -193,7 +193,7 @@ function beforeChange(key) {
 function undoRedo(from, to) {
   const e = from.pop(); if (!e) return;
   lastKey = '';
-  if (e.kind === 'doc') { const now = JSON.stringify(doc); doc = JSON.parse(e.state); e.state = now; }
+  if (e.kind === 'doc') { const now = JSON.stringify(doc); doc = JSON.parse(e.state); e.state = now; if (window.HB) window.HB.useAtmosphere(doc.atmosphere); }
   else { const l = doc.layers.find(x => x.id === e.layer) || {id: e.layer}; comp.applyPixels(l, e.entry, from === hist ? 'before' : 'after'); }
   to.push(e);
   if (!doc.layers.some(l => l.id === selId)) selId = doc.layers.length ? doc.layers[doc.layers.length - 1].id : null;
@@ -224,7 +224,7 @@ function analyse() {
   const px = {}; for (const k of ['base', 'normal', 'orm', 'emissive', 'clouds']) px[k] = comp.thumb(k, w, h);
   const reg = comp.regions(w, h);
   let em = 0, cl = 0;
-  for (let i = 0; i < w * h; i++) { const j = i * 4; em = Math.max(em, px.emissive[j], px.emissive[j + 1], px.emissive[j + 2]); cl = Math.max(cl, px.clouds[j]); }
+  for (let i = 0; i < w * h; i++) { const j = i * 4; em = Math.max(em, px.emissive[j], px.emissive[j + 1], px.emissive[j + 2]); cl = Math.max(cl, px.clouds[j], px.clouds[j + 1], px.clouds[j + 2]); }
   // the rim colour: the seas', else the whole planet's
   let s = [0, 0, 0], n = 0;
   for (let pass = 0; pass < 2 && !n; pass++) for (let i = 0; i < w * h; i++) {
@@ -259,6 +259,7 @@ async function setDoc(d, extra = {}) {
   for (const [id, r] of Object.entries(extra.rasters || {})) { const l = doc.layers.find(x => x.id === id); if (l) for (const [k, v] of Object.entries(r)) comp.setLayerData(l, k, v); }
   for (const [id, url] of Object.entries(extra.images || {})) { const l = doc.layers.find(x => x.id === id); if (l) await setLayerImage(l, url); }
   selId = doc.layers.length ? doc.layers[doc.layers.length - 1].id : null; onMask = false;
+  if (window.HB) window.HB.useAtmosphere(doc.atmosphere);   // the haze and clouds' settings (hyperborea-ui.js)
   renderAll(); requestCompose(0);
   if (window.docChanged) window.docChanged();
 }
@@ -306,7 +307,7 @@ const newDocFrom = d => migrateTopobathy(merge(newDoc(), d));
 function afterOpen(d, p) {
   const n = String(p || '').split(/[\\/]/).pop().replace(/\.dplanet$/i, '');
   if (n && $('name')) { $('name').value = n; $('name').dispatchEvent(new Event('input')); }
-  if (d.export && d.export.hyperborea && window.HB) window.HB.setMaterialOptions(d.export.hyperborea.material);
+  if (d.export && d.export.hyperborea && window.HB) window.HB.setMaterialOptions(Object.assign({}, d.export.hyperborea.material, d.atmosphere));
 }
 // A planet the old generator made: its maps become image layers (its _params.json, or the textures beside it).
 async function openLegacy(p, folder) {
@@ -411,6 +412,29 @@ function addLayer(type) {
   renderAll(); requestCompose(layerIndex(l.id));
   if (type === 'image') pickImage(l);
 }
+function addClouds() {   // on top of everything
+  beforeChange('');
+  const l = clouds(-0.3); l.params.seed = rseed();
+  doc.layers.push(l); normalize();
+  selId = l.id; onMask = false;
+  renderAll(); requestCompose(layerIndex(l.id));
+}
+const onlyClouds = l => K.onlyClouds(l);
+const cloudParent = l => { const p = l && l.parent != null ? byId(l.parent) : null; return p && onlyClouds(p) ? p : null; };
+// an image as the clouds: the top child of the selected cloud layer (else of the top one), or a layer of its own
+async function addCloudImage() {
+  const r = await chooseImage(); if (!r) return false;
+  const s = selected(), t = (s && onlyClouds(s) && s) || cloudParent(s) || doc.layers.slice().reverse().find(l => l.visible && onlyClouds(l));
+  beforeChange('');
+  const l = makeLayer('image', t ? {} : {channels: CH('k'), params: {cloudsFromImage: true}});
+  l.name = r.name.replace(/\.[^.]+$/, ''); l.params.file = r.name;
+  if (t) l.parent = t.id;
+  doc.layers.splice(t ? layerIndex(t.id) : doc.layers.length, 0, l); normalize();
+  selId = l.id; onMask = false;
+  await setLayerImage(l, r.data);
+  renderAll(); requestCompose(0);
+  return true;
+}
 function dupLayer() {   // the layer with its children
   const s = selected(); if (!s) return;
   beforeChange('');
@@ -446,11 +470,14 @@ function moveLayer(d) {   // past the next layer at the same level (with their c
   if (d > 0) place(s, parent, sib[j]);
   else place(s, parent, j > 0 ? sib[j - 1] : null);
 }
-async function pickImage(l) {
+async function chooseImage() {   // {name, data (a data URL)}, or null
   const p = await window.native.pickFile({title: 'Image for the layer', filters: [{name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'tga']}]});
-  if (!p) return;
+  if (!p) return null;
+  try { return await api('/api/doc/image', {path: p}); } catch (e) { status('✖ ' + e.message, 'err'); return null; }
+}
+async function pickImage(l) {
+  const r = await chooseImage(); if (!r) return;
   try {
-    const r = await api('/api/doc/image', {path: p});
     beforeChange('');
     const cur = doc.layers.find(x => x.id === l.id) || l;
     cur.params.file = r.name;
@@ -484,6 +511,7 @@ function buildPanel() {
       <button id="lDup" title="Duplicate, with its children (Ctrl+J)">Duplicate</button><button id="lDel" title="Delete the layer and its children">Delete</button></div>
     <div class="hint" style="margin-top:6px">Drag a layer onto the middle of another to make it its child: it then changes only that layer (a blur or adjustment of it alone). Drag onto a row's top or bottom edge to put it above or below.</div>
   </section>
+  <section id="atmoSec"></section>
   <section id="toolSec"></section>
   <section id="props"></section>`;
   $('tplSel').value = 'Terrain';
@@ -707,7 +735,7 @@ function specs(l) {
     R('heightHigh', 'Height at white', -1, 1.5, 0.005, {ch: 'height', show: P => P.heightFromImage}), R('height', 'Height', 0, 1.5, 0.005, {ch: 'height', show: P => !P.heightFromImage}),
     R('rough', 'Roughness', 0, 1, 0.01, {ch: 'rough'}), R('metal', 'Metallic', 0, 1, 0.01, {ch: 'rough'}),
     B('emissiveFromImage', 'Emissive from the image', {ch: 'emissive'}), C('emissive', 'Emissive tint', {ch: 'emissive'}), R('emissiveStrength', 'Glow', 0, 8, 0.05, {ch: 'emissive'}),
-    B('cloudsFromImage', 'Clouds from brightness', {ch: 'clouds'}), R('clouds', 'Clouds', 0, 1, 0.01, {ch: 'clouds'})];
+    B('cloudsFromImage', 'Clouds from the image (brightness and colour)', {ch: 'clouds'}), R('clouds', 'Clouds', 0, 1, 0.01, {ch: 'clouds'})];
   if (l.type === 'adjust') {
     const hgt = P.target === 'height', is = (...k) => P => k.includes(P.kind);
     return [S('target', 'Adjusts', [['color', 'Colour'], ['height', 'Height']], {re: 1, set: (L2, v) => { L2.channels = CH(v === 'height' ? 'h' : 'c');
@@ -754,6 +782,9 @@ function renderProps() {
     chs.appendChild(b);
   }
   host.appendChild(chs);
+  const cp = cloudParent(l);
+  if (cp && (ch.color || ch.clouds)) host.appendChild(hint(`Inside "${cp.name}", which draws only clouds, so this changes the clouds: bright is full cloud, black is clear sky, and colours tint them.${l.type === 'image' ? ' Lower the opacity or change the blend to mix it with that layer\'s own clouds.' : ''}`));
+  else if (cp) host.appendChild(hint(`"${cp.name}" draws only clouds: turn on Colour or Clouds above for this to change them.`));
   host.appendChild(selectRow('Region', l.region || '', genOf(l) ? [['auto', 'From the generator'], ...REGION_OPTS] : REGION_OPTS, v => ed('region', () => { l.region = v; }))).title = 'Where the layer covers the planet, Provinces counts it as this (water and lava split provinces from land)';
   // the type's settings
   const P = l.params;
@@ -1026,7 +1057,7 @@ window.LAYERS = {
   template: () => (doc && doc.template) || '', autoName: () => autoName(), TEMPLATES: TEMPLATE_NAMES,
   newFromTemplate, newSeeds, randomTemplate, payload, stage, openPath, openFolder, openLegacy, openDialog, saveDialog,
   pointerDown, pointerMove, pointerUp, isBrushTool, get brush() { return brush; }, get painting() { return !!stroke; }, keydown, setTool,
-  undo, redo: redoFn, addLayer, selectLayer: id => { selId = id; onMask = false; renderAll(); }, refresh: renderAll,
+  undo, redo: redoFn, addLayer, addClouds, addCloudImage, selectLayer: id => { selId = id; onMask = false; renderAll(); }, refresh: renderAll,
   planet: {get doc() { return doc; }, beforeChange, requestCompose, renderAll, undo, makeLayer, planetDoc, newPlanetId, layerIndex, rseed,
     select: id => { selId = id; onMask = false; renderAll(); }, setName,
     rows: {rangeRow, colorRow, checkRow, selectRow, gradientEditor, hint, h3}, setDocKeep: d => { beforeChange(''); doc.layers = d.layers; doc.planets = d.planets; doc.template = d.template;

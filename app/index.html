@@ -205,7 +205,7 @@ button.mini.on{border-color:var(--accent);color:var(--accent)}
     <div id="pv"></div>
     <label class="chk"><input type="checkbox" id="pvSun" checked> Level sun (the level's Environment light)</label>
     <div class="hint" id="pvLight"></div>
-    <div class="hint">The planet as the engine draws it in a galaxy level: its exported .hbmat compiled like the engine's material graphs (lava glow, and the haze and clouds on their own shell: the Hyperborea tab's Material settings), Ogre-Next PBS lighting, the star's point light and the level sun, the Space sky, then the level's exposure and ACES. Drag to look around; the lights stay put. Not shown: bloom, ambient occlusion.</div>
+    <div class="hint">The planet as the engine draws it in a galaxy level: its exported .hbmat compiled like the engine's material graphs (lava glow, and the haze and clouds on their own shell: the Atmosphere section, under the layers), Ogre-Next PBS lighting, the star's point light and the level sun, the Space sky, then the level's exposure and ACES. Drag to look around; the lights stay put. Not shown: bloom, ambient occlusion.</div>
     <div class="hint err" id="pvErr"></div>
   </section>
   <section>
@@ -418,10 +418,10 @@ $('pvSun').onchange = () => { localStorage.setItem(SUN_KEY, $('pvSun').checked ?
 const fmtv = (v, step) => step >= 1 ? String(Math.round(v)) : (step >= 0.1 ? v.toFixed(1) : v.toFixed(2));
 const PV = [['starAz', 'Star bearing', -180, 180, 1, -50], ['starEl', 'Star elevation', -60, 60, 1, 0], ['orbit', 'Orbit (inner → outer)', 0, 1, 0.01, 0.5]];
 const PVV = {};
-function buildPV() {
+function buildPV(vals = {}) {
   const host = $('pv'); host.innerHTML = '';
-  for (const [k, l, a, b, st, d] of PV) {
-    PVV[k] = d;
+  for (const [k, l, a, b, st, dflt] of PV) {
+    const d = PVV[k] = vals[k] ?? dflt;
     const row = document.createElement('div'); row.className = 'row';
     row.innerHTML = `<label>${l}</label><input type="range" min="${a}" max="${b}" step="${st}" value="${d}"><output>${fmtv(d, st)}</output>`;
     const inp = row.querySelector('input');
@@ -531,10 +531,22 @@ function drawCursor() {
   cctx.restore();
 }
 
+// ways to look at the atmosphere (the Atmosphere section): the star's place, the camera in front
+const VIEWS = {day: 20, dusk: 90, back: 150};   // the star's bearing from the camera
+window.previewView = n => {
+  if (!(n in VIEWS)) return;
+  showFlat(null);
+  yaw = 0; pitch = 0; zoom = 0.82;
+  buildPV({starAz: VIEWS[n], starEl: 0, orbit: PVV.orbit});
+};
+let cloudT = 0, cloudRate = 1;               // the materials' clock: the clouds' turning, faster to test it
+window.previewCloudRate = r => { cloudRate = r; };
+
 let last = performance.now();
 const t0 = performance.now();
 function frame(t) {
   const dt = (t - last) / 1000; last = t;
+  cloudT += dt * cloudRate;
   if (spin && !drag && !painting) spinA -= dt * 0.12;
   if (window.PROV && !!PROV.active !== matProv) refreshMaterial();
   LAYERS.flush();
@@ -567,7 +579,7 @@ function frame(t) {
     gl.uniform1f(U('ev'), LT.ev); gl.uniform1f(U('satur'), LT.sat); gl.uniform1f(U('contr'), LT.con); gl.uniform1f(U('toneMap'), LT.tone);
     gl.uniform3fv(U('tint'), LT.tint); gl.uniform1f(U('skyK'), LT.sky);
     gl.uniform2f(U('res'), w, h); gl.uniform1f(U('camYaw'), yaw); gl.uniform1f(U('spinYaw'), spinA);
-    gl.uniform1f(U('pitch'), pitch); gl.uniform1f(U('zoom'), zoom); gl.uniform1f(U('timeS'), (t - t0) / 1000);
+    gl.uniform1f(U('pitch'), pitch); gl.uniform1f(U('zoom'), zoom); gl.uniform1f(U('timeS'), (t - t0) / 1000); gl.uniform1f(U('cloudT'), cloudT);
     gl.uniform1f(U('hasE'), hasEm); gl.uniform1f(U('hasC'), hasCl);
     const provOn = window.PROV && PROV.active && PROV.show3DOverlay;
     if (provOn && PROV.overlayVersion !== provTexVer) {
@@ -593,7 +605,7 @@ $('v3d').onclick = () => showFlat(null);
 $('spin').onclick = e => { spin = !spin; e.target.classList.toggle('on', spin); };
 $('cloudsBtn').onclick = () => { if (window.HB) HB.setMaterialOption('clouds', !HB.materialOptions().clouds); };
 window.addEventListener('hbmat', () => { if (window.HB) $('cloudsBtn').classList.toggle('on', !!HB.materialOptions().clouds); });
-$('pvReset').onclick = buildPV;
+$('pvReset').onclick = () => buildPV();
 $('prevRes').onchange = () => { LAYERS.setPreviewSize(+$('prevRes').value); localStorage.setItem('prevRes', $('prevRes').value); };
 
 // ---------- exports: the window renders the maps (LAYERS.stage), the main process writes them ----------

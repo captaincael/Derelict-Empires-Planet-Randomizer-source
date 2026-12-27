@@ -4,6 +4,7 @@
 //
 // The accumulation is three half-float targets:
 //   A: colour (sRGB-encoded, as an image editor blends) + height
+//   D: the clouds' colour (linear) x their amount; the amount alone (its largest channel) is also in B.b
 //   B: roughness, metallic, clouds, region (provinces: 0 land, 1 mountain, 2 water, 3 deep water, 4 ice, 5 lava)
 //   C: emissive (sRGB-encoded) + unused
 // Each layer is one pass (blur filters three) that reads what's below and writes the result. A layer with children
@@ -127,7 +128,7 @@ vec3 hsv2rgb( vec3 c ) { vec3 p = abs( fract( c.xxx + vec3( 1.0, 2.0 / 3.0, 1.0 
 
 // One pass per layer. The type's material comes from LAYER_CODE[type].
 const LAYER_COMMON = `
-uniform sampler2D pA, pB, pC;
+uniform sampler2D pA, pB, pC, pD;
 uniform float uOpacity; uniform int uBlend, uHBlend;
 uniform vec4 uChan;      // colour, height, rough+metal, emissive (1 = this layer changes it)
 uniform float uChanCl;   // clouds
@@ -138,6 +139,12 @@ uniform vec4 uMH, uMS, uML;  // auto masks (on, min, max, soft): height, slope, 
 uniform vec4 uMN;            // edge noise: amount, scale, latitude signed (1) or both hemispheres (0), -
 uniform float bumpK;         // the document's relief: height per radian of arc that makes a 45 degree slope = 1/bumpK
 uniform float uIso;          // 1: the parent of children, drawn alone (full strength, no masks, coverage into C.a)
+uniform float uCloudIn;      // 1: a child of a layer that draws only clouds (2: a filter): the clouds are its colour map
+vec3 gCloud = vec3( -1.0 );  // a layer's own coloured clouds, as D stores them; below 0: white ones, m.cl of them
+float max3( vec3 c ) { return max( c.r, max( c.g, c.b ) ); }
+// a picture's colour <-> D: its brightness (largest channel) is the amount of cloud and stays as it is, the hue goes to linear
+vec3 cloudStore( vec3 c ) { float m = max3( c ); return m < 1e-4 ? vec3( m ) : m * pow( max( c / m, 0.0 ), vec3( 2.2 ) ); }
+vec3 cloudView( vec3 c ) { float m = max3( c ); return m < 1e-4 ? vec3( m ) : m * pow( max( c / m, 0.0 ), vec3( 1.0 / 2.2 ) ); }
 float gAlpha = -1.0;         // a layer's own coverage for C.a (filters: the blurred coverage); -1: keep what's below
 // the gradient (colour by value): up to 8 stops
 uniform int uGN; uniform float uGP[8]; uniform vec3 uGC[8];
@@ -148,7 +155,7 @@ vec3 gradient( float v ) {
   return uGC[uGN - 1]; }
 struct Mat { vec3 col; float h; float rough; float metal; vec3 em; float cl; };
 struct Cov { float col; float h; float rm; float em; float cl; };
-layout( location = 0 ) out vec4 oA; layout( location = 1 ) out vec4 oB; layout( location = 2 ) out vec4 oC;
+layout( location = 0 ) out vec4 oA; layout( location = 1 ) out vec4 oB; layout( location = 2 ) out vec4 oC; layout( location = 3 ) out vec4 oD;
 float slopeAt( vec2 uv ) {
   float lat = latOf( uv ), ce = max( cos( lat ), 0.02 );
   float he = texture( pA, local( vec2( 1.0, 0.0 ) ) ).a, hw = texture( pA, local( vec2( -1.0, 0.0 ) ) ).a;
@@ -161,8 +168,11 @@ const LAYER_MAIN = `
 void main() {
   vec2 uv = mapUV(); vec3 P = sphereP( uv );
   vec4 a = texture( pA, local( vec2( 0.0 ) ) ), b = texture( pB, local( vec2( 0.0 ) ) ), c = texture( pC, local( vec2( 0.0 ) ) );
+  vec4 d = texture( pD, local( vec2( 0.0 ) ) );
+  if( uCloudIn > 0.5 ) a.rgb = cloudView( d.rgb );
   Mat m = Mat( a.rgb, a.a, b.r, b.g, c.rgb, b.b ); Cov k = Cov( 1.0, 1.0, 1.0, 1.0, 1.0 );
   layerMat( uv, P, a, b, c, m, k );
+  if( uCloudIn > 1.5 ) m.col = cloudView( gCloud );
   // the mask: painted x automatic (height, slope, latitude of what's below), edges broken up by noise
   float mk = uOpacity;
   if( uIso < 0.5 ) {
@@ -177,7 +187,7 @@ void main() {
   if( uChan.x > 0.5 ) kmax = max( kmax, k.col ); if( uChan.y > 0.5 ) kmax = max( kmax, k.h ); if( uChan.z > 0.5 ) kmax = max( kmax, k.rm );
   if( uChan.w > 0.5 ) kmax = max( kmax, k.em ); if( uChanCl > 0.5 ) kmax = max( kmax, k.cl );
   if( uIso > 0.5 ) mk = 1.0 / max( kmax, 1e-4 );
-  vec3 col = a.rgb; float h = a.a; vec3 em = c.rgb; float ro = b.r, me = b.g, cl = b.b, rg = b.a;
+  vec3 col = a.rgb; float h = a.a; vec3 em = c.rgb; float ro = b.r, me = b.g, rg = b.a; vec3 cd = d.rgb;
   if( uChan.x > 0.5 ) { float t = k.col * mk; col = mix( a.rgb, blendC( uBlend, a.rgb, clamp( m.col, 0.0, 1.0 ) ), t ); }
   if( uChan.y > 0.5 ) { float t = k.h * mk;
     if( uHBlend == 1 ) h = a.a + m.h * t; else if( uHBlend == 2 ) h = a.a - m.h * t;
@@ -185,11 +195,12 @@ void main() {
     else if( uHBlend == 5 ) h = mix( a.a, min( a.a, m.h ), t ); else h = mix( a.a, m.h, t ); }
   if( uChan.z > 0.5 ) { float t = k.rm * mk; ro = mix( b.r, m.rough, t ); me = mix( b.g, m.metal, t ); }
   if( uChan.w > 0.5 ) { float t = k.em * mk; em = mix( c.rgb, uBlend == 0 ? m.em : blendC( uBlend, c.rgb, clamp( m.em, 0.0, 1.0 ) ), t ); }
-  if( uChanCl > 0.5 ) { float t = k.cl * mk; cl = mix( b.b, m.cl, t ); }
+  if( uCloudIn > 0.5 && uIso < 0.5 && uChan.x > 0.5 ) cd = cloudStore( clamp( col, 0.0, 1.0 ) );   // how bright it is: how much cloud
+  if( uChanCl > 0.5 ) { float t = k.cl * mk; cd = mix( cd, gCloud.x < 0.0 ? vec3( m.cl ) : gCloud, t ); }
   float rgn = uRegion < -1.5 ? gRegion : uRegion;
   if( rgn >= 0.0 && ( uIso > 0.5 ? kmax : max( max( k.col, k.h ), max( k.rm, k.em ) ) * mk ) > 0.5 ) rg = rgn;
   float al = uIso > 0.5 ? kmax : gAlpha < 0.0 ? c.a : mix( c.a, gAlpha, clamp( mk, 0.0, 1.0 ) );
-  oA = vec4( clamp( col, 0.0, 1.0 ), h ); oB = vec4( clamp( ro, 0.0, 1.0 ), clamp( me, 0.0, 1.0 ), clamp( cl, 0.0, 1.0 ), rg ); oC = vec4( max( em, 0.0 ), al );
+  oA = vec4( clamp( col, 0.0, 1.0 ), h ); oB = vec4( clamp( ro, 0.0, 1.0 ), clamp( me, 0.0, 1.0 ), clamp( max3( cd ), 0.0, 1.0 ), rg ); oD = vec4( clamp( cd, 0.0, 1.0 ), 1.0 ); oC = vec4( max( em, 0.0 ), al );
 }`;
 
 const LAYER_CODE = {
@@ -237,7 +248,8 @@ vec4 imgAt( vec2 uv, vec3 P ) {
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   vec4 s = imgAt( uv, P );
   float l = luma( s.rgb );
-  m = Mat( s.rgb, uHFromL > 0.5 ? mix( uHLo, uHHi, l ) : uHLo, uRough, uMetal, uEmFromImg > 0.5 ? s.rgb * uEm : uEm, uClFromL > 0.5 ? l * uCl : uCl );
+  m = Mat( s.rgb, uHFromL > 0.5 ? mix( uHLo, uHHi, l ) : uHLo, uRough, uMetal, uEmFromImg > 0.5 ? s.rgb * uEm : uEm, uCl );
+  if( uClFromL > 0.5 ) { gCloud = cloudStore( s.rgb ) * uCl; m.cl = max3( gCloud ); }
   k = Cov( s.a, s.a, s.a, s.a, s.a ); }`,
   paint: `
 uniform sampler2D uPA, uPB, uPC, uPD;   // colour+cov, height delta/rough/metal/cov, emissive+cov, clouds/cov
@@ -267,53 +279,53 @@ void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k
   else if( uAdj == 6 ) { float s = max( uA0.x, 2.0 ); col = floor( col * s ) / ( s - 1.0 ); }
   m.col = clamp( col, 0.0, 1.0 ); }`,
   filter: `
-uniform sampler2D uFA, uFB, uFC;   // what's below, blurred
+uniform sampler2D uFA, uFB, uFC, uFD;   // what's below, blurred
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   vec4 fa = texture( uFA, local( vec2( 0.0 ) ) ), fb = texture( uFB, local( vec2( 0.0 ) ) ), fc = texture( uFC, local( vec2( 0.0 ) ) );
-  m = Mat( fa.rgb, fa.a, fb.r, fb.g, fc.rgb, fb.b ); gAlpha = fc.a; }`,
+  m = Mat( fa.rgb, fa.a, fb.r, fb.g, fc.rgb, fb.b ); gAlpha = fc.a; gCloud = texture( uFD, local( vec2( 0.0 ) ) ).rgb; }`,
   // a parent's result (drawn alone, then its children) over what's below; coverage in C.a
   group: `
-uniform sampler2D uGrA, uGrB, uGrC;
+uniform sampler2D uGrA, uGrB, uGrC, uGrD;
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   vec4 ga = texture( uGrA, local( vec2( 0.0 ) ) ), gb = texture( uGrB, local( vec2( 0.0 ) ) ), gc = texture( uGrC, local( vec2( 0.0 ) ) );
   m = Mat( ga.rgb, ga.a, gb.r, gb.g, gc.rgb, gb.b ); float t = clamp( gc.a, 0.0, 1.0 ); k = Cov( t, t, t, t, t );
-  gRegion = floor( gb.a + 0.5 ); }`,
+  gCloud = texture( uGrD, local( vec2( 0.0 ) ) ).rgb; gRegion = floor( gb.a + 0.5 ); }`,
 };
 
 // Separable gaussian over all three targets; along the row the radius grows towards the poles (same arc).
 const BLUR_FS = HEAD + `
-uniform sampler2D sA, sB, sC; uniform vec2 dir; uniform float radDeg;
+uniform sampler2D sA, sB, sC, sD; uniform vec2 dir; uniform float radDeg;
 uniform int prem;   // weighted by the coverage in C.a: 0 in plain, out premultiplied; 1 in premultiplied, out plain
-layout( location = 0 ) out vec4 oA; layout( location = 1 ) out vec4 oB; layout( location = 2 ) out vec4 oC;
+layout( location = 0 ) out vec4 oA; layout( location = 1 ) out vec4 oB; layout( location = 2 ) out vec4 oC; layout( location = 3 ) out vec4 oD;
 void main() {
   vec2 uv = mapUV();
   float r = dir.x > 0.5 ? radDeg / 360.0 * full.x / max( cos( latOf( uv ) ), 0.05 ) : radDeg / 180.0 * full.y;
   r = min( r, dir.x > 0.5 ? full.x * 0.25 : full.y * 0.05 );
   float sigma = max( r * 0.5, 0.3 ), st = max( r / 24.0, 1.0 );
-  vec4 a = vec4( 0.0 ), b = vec4( 0.0 ), c = vec4( 0.0 ); float wsum = 0.0;
+  vec4 a = vec4( 0.0 ), b = vec4( 0.0 ), c = vec4( 0.0 ); vec3 cd = vec3( 0.0 ); float wsum = 0.0;
   for( int i = -24; i <= 24; ++i ) {
     float d = float( i ) * st; if( abs( d ) > r * 1.5 + 0.5 ) continue;
     float w = exp( -0.5 * d * d / ( sigma * sigma ) );
     vec2 t = local( dir * d );
     vec4 sa = texture( sA, t ), sb = texture( sB, t ), sc = texture( sC, t );
     float al = prem == 0 ? sc.a : 1.0;
-    a += sa * al * w; b += vec4( sb.rgb * al, 0.0 ) * w; c += vec4( sc.rgb * al, sc.a ) * w; wsum += w; }
+    a += sa * al * w; b += vec4( sb.rgb * al, 0.0 ) * w; c += vec4( sc.rgb * al, sc.a ) * w; cd += texture( sD, t ).rgb * al * w; wsum += w; }
   vec4 b0 = texture( sB, local( vec2( 0.0 ) ) );
-  a /= wsum; b /= wsum; c /= wsum;
-  if( prem == 1 ) { float q = c.a > 1e-4 ? 1.0 / c.a : 0.0; a *= q; b.rgb *= q; c.rgb *= q; }
-  oA = a; oB = vec4( b.rgb, b0.a ); oC = c;
+  a /= wsum; b /= wsum; c /= wsum; cd /= wsum;
+  if( prem == 1 ) { float q = c.a > 1e-4 ? 1.0 / c.a : 0.0; a *= q; b.rgb *= q; c.rgb *= q; cd *= q; }
+  oA = a; oB = vec4( b.rgb, b0.a ); oC = c; oD = vec4( cd, 1.0 );
 }`;
 
 // The exported maps from the accumulation.
 const FINISH_FS = HEAD + `
-uniform sampler2D sA, sB, sC; uniform float bumpK, aoK, normalGL; uniform int part;
+uniform sampler2D sA, sB, sC, sD; uniform float bumpK, aoK, normalGL; uniform int part;
 layout( location = 0 ) out vec4 o0; layout( location = 1 ) out vec4 o1; layout( location = 2 ) out vec4 o2;
 vec3 s2l( vec3 c ) { return mix( c / 12.92, pow( ( c + 0.055 ) / 1.055, vec3( 2.4 ) ), step( 0.04045, c ) ); }   // the target encodes it back
 float hAt( vec2 d ) { return texture( sA, local( d ) ).a; }
 void main() {
   vec2 uv = mapUV(); float lat = latOf( uv ), ce = max( cos( lat ), 0.02 );
   vec4 a = texture( sA, local( vec2( 0.0 ) ) ), b = texture( sB, local( vec2( 0.0 ) ) ), c = texture( sC, local( vec2( 0.0 ) ) );
-  if( part == 1 ) { o0 = vec4( s2l( clamp( c.rgb, 0.0, 1.0 ) ), 1.0 ); o1 = vec4( vec3( b.b ), 1.0 ); o2 = vec4( 0.0 ); return; }
+  if( part == 1 ) { o0 = vec4( s2l( clamp( c.rgb, 0.0, 1.0 ) ), 1.0 ); o1 = vec4( clamp( texture( sD, local( vec2( 0.0 ) ) ).rgb, 0.0, 1.0 ), 1.0 ); o2 = vec4( 0.0 ); return; }
   float arcE = 2.0 * PI * ce / full.x, arcN = PI / full.y;
   float gE = ( hAt( vec2( 1.0, 0.0 ) ) - hAt( vec2( -1.0, 0.0 ) ) ) / ( 2.0 * arcE );
   float gN = ( hAt( vec2( 0.0, -1.0 ) ) - hAt( vec2( 0.0, 1.0 ) ) ) / ( 2.0 * arcN );   // row - 1 is north
@@ -331,13 +343,13 @@ void main() {
 
 const CLEAR_FS = HEAD + `
 uniform vec4 cA, cB, cC;
-layout( location = 0 ) out vec4 oA; layout( location = 1 ) out vec4 oB; layout( location = 2 ) out vec4 oC;
-void main() { oA = cA; oB = cB; oC = cC; }`;
+layout( location = 0 ) out vec4 oA; layout( location = 1 ) out vec4 oB; layout( location = 2 ) out vec4 oC; layout( location = 3 ) out vec4 oD;
+void main() { oA = cA; oB = cB; oC = cC; oD = vec4( 0.0, 0.0, 0.0, 1.0 ); }`;
 
 const COPY_FS = HEAD + `
-uniform sampler2D sA, sB, sC;
-layout( location = 0 ) out vec4 oA; layout( location = 1 ) out vec4 oB; layout( location = 2 ) out vec4 oC;
-void main() { vec2 t = local( vec2( 0.0 ) ); oA = texture( sA, t ); oB = texture( sB, t ); oC = texture( sC, t ); }`;
+uniform sampler2D sA, sB, sC, sD;
+layout( location = 0 ) out vec4 oA; layout( location = 1 ) out vec4 oB; layout( location = 2 ) out vec4 oC; layout( location = 3 ) out vec4 oD;
+void main() { vec2 t = local( vec2( 0.0 ) ); oA = texture( sA, t ); oB = texture( sB, t ); oC = texture( sC, t ); oD = texture( sD, t ); }`;
 
 // The region map (provinces), at any size: what the accumulation says, nearest.
 const REGION_FS = HEAD + `
@@ -413,6 +425,8 @@ function layerTree(layers) {
   }
   return roots;
 }
+// a layer that draws clouds and nothing else: its children work on the clouds
+const onlyClouds = L => { const c = L.channels || {}; return !!c.clouds && !c.color && !c.height && !c.rough && !c.emissive; };
 function flattenTree(nodes, out = []) { for (const n of nodes) { flattenTree(n.kids, out); out.push(n.L); } return out; }
 function seedOf(s) { let x = (Math.floor(+s) || 0) >>> 0; x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0; x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0; return (x ^ (x >>> 16)) >>> 0; }
 
@@ -479,7 +493,7 @@ class Composer {
   draw(targets, w, h, geo, y0 = 0, y1 = h) {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
-    for (let i = 0; i < 3; i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, targets[i] || null, 0);
+    for (let i = 0; i < 4; i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, targets[i] || null, 0);
     gl.drawBuffers(targets.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
     gl.viewport(0, 0, w, h);
     if (y0 > 0 || y1 < h) { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, y0, w, y1 - y0); }
@@ -488,10 +502,10 @@ class Composer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbuf); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.disable(gl.SCISSOR_TEST);
-    for (let i = 0; i < 3; i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, null, 0);
+    for (let i = 0; i < 4; i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, null, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
-  newSet(w, h) { return [0, 1, 2].map(() => this.tex(w, h, 'rgba16f')); }
+  newSet(w, h) { return [0, 1, 2, 3].map(() => this.tex(w, h, 'rgba16f')); }
   freeSet(s) { if (s) s.forEach(t => this.free(t)); }
 
   // ---------- per-layer GPU resources ----------
@@ -600,7 +614,7 @@ class Composer {
   }
   copySet(src, dst, w, h, geo) {
     this.use(this.prog('copy', COPY_FS));
-    this.sampler('sA', src[0]); this.sampler('sB', src[1]); this.sampler('sC', src[2]);
+    this.sampler('sA', src[0]); this.sampler('sB', src[1]); this.sampler('sC', src[2]); this.sampler('sD', src[3]);
     this.draw(dst, w, h, geo);
   }
   bumpK(doc) { return 0.05 * (doc.bump ?? 1); }
@@ -609,27 +623,28 @@ class Composer {
   freePool(pool) { if (pool) for (const lv of pool.levels) { this.freeSet(lv[0]); this.freeSet(lv[1]); } }
   poolAt(pool, depth) { return pool.levels[depth] || (pool.levels[depth] = [this.newSet(pool.w, pool.h), this.newSet(pool.w, pool.h)]); }
   // Layers (tree nodes, bottom to top) over set a, ping-ponging with b; returns the set that holds the result.
-  runNodes(doc, nodes, a, b, w, h, geo, tmp, pool, depth = 0) {
+  // cloud: they are children of a layer that draws only clouds, so what they do to the colour they do to the clouds.
+  runNodes(doc, nodes, a, b, w, h, geo, tmp, pool, depth = 0, cloud = false) {
     for (const n of nodes) {
       if (!n.L.visible) continue;
-      if (!n.kids.some(k => k.L.visible)) { this.layerPass(doc, n.L, a, b, w, h, geo, tmp); [a, b] = [b, a]; continue; }
+      if (!n.kids.some(k => k.L.visible)) { this.layerPass(doc, n.L, a, b, w, h, geo, tmp, {cloud}); [a, b] = [b, a]; continue; }
       const [g0, g1] = this.poolAt(pool, depth);
-      this.layerPass(doc, n.L, a, g0, w, h, geo, tmp, {iso: true});
-      const r = this.runNodes(doc, n.kids, g0, g1, w, h, geo, tmp, pool, depth + 1);
-      this.layerPass(doc, n.L, a, b, w, h, geo, tmp, {group: r});
+      this.layerPass(doc, n.L, a, g0, w, h, geo, tmp, {iso: true, cloud});
+      const r = this.runNodes(doc, n.kids, g0, g1, w, h, geo, tmp, pool, depth + 1, onlyClouds(n.L));
+      this.layerPass(doc, n.L, a, b, w, h, geo, tmp, {group: r, cloud});
       [a, b] = [b, a];
     }
     return a;
   }
   layerPass(doc, L, src, dst, w, h, geo, tmp, opt = {}) {
-    if (opt.group) return this.groupPass(doc, L, src, dst, w, h, geo, opt.group);
+    if (opt.group) return this.groupPass(doc, L, src, dst, w, h, geo, opt.group, opt.cloud);
     const type = L.type;
     if (type === 'filter') {   // blur what's below into tmp (two passes through dst), then mix by the mask
       const p = this.prog('blur', BLUR_FS);
-      this.use(p); this.sampler('sA', src[0]); this.sampler('sB', src[1]); this.sampler('sC', src[2]);
+      this.use(p); this.sampler('sA', src[0]); this.sampler('sB', src[1]); this.sampler('sC', src[2]); this.sampler('sD', src[3]);
       this.u2f('dir', 1, 0); this.u1f('radDeg', L.params.radius ?? 1); this.u1i('prem', 0);
       this.draw(dst, w, h, geo);
-      this.use(p); this.sampler('sA', dst[0]); this.sampler('sB', dst[1]); this.sampler('sC', dst[2]);
+      this.use(p); this.sampler('sA', dst[0]); this.sampler('sB', dst[1]); this.sampler('sC', dst[2]); this.sampler('sD', dst[3]);
       this.u2f('dir', 0, 1); this.u1f('radDeg', L.params.radius ?? 1); this.u1i('prem', 1);
       this.draw(tmp, w, h, geo);
     }
@@ -637,7 +652,7 @@ class Composer {
     const gst = gen && gen.prepare ? gen.prepare(this, doc, L) : null;
     const p = this.prog('layer:' + type, HEAD + NOISE + BLEND + LAYER_COMMON + (gen ? gen.glsl : LAYER_CODE[type]) + LAYER_MAIN);
     this.use(p);
-    this.common(doc, L, src, opt.iso);
+    this.common(doc, L, src, opt.iso, opt.cloud);
     this.u1i('uBlend', Math.max(0, BLENDS.indexOf(L.blend || 'normal')));
     this.u1i('uHBlend', type === 'paint' ? 1 : Math.max(0, HBLENDS.indexOf(L.heightBlend || 'normal')));
     this.u1f('uRegion', L.region === 'auto' ? -2 : L.region && REGIONS[L.region] !== undefined ? REGIONS[L.region] : -1);
@@ -666,7 +681,7 @@ class Composer {
       this.u2f('uTile', P.tile ?? 1, P.mapping === 'triplanar' ? (P.tile ?? 1) : (P.tileY ?? P.tile ?? 1)); this.u2f('uOffs', P.offsetX ?? 0, P.offsetY ?? 0);
       this.u1f('uTri', P.sharpness ?? 4); this.u1f('uSeam', P.mapping === 'triplanar' ? 0 : (P.seam ?? 0)); this.u1f('uHFromL', P.heightFromImage ? 1 : 0);
       this.u1f('uHLo', P.heightFromImage ? (P.heightLow ?? 0) : (P.height ?? 0.5)); this.u1f('uHHi', P.heightHigh ?? 1);
-      this.u1f('uClFromL', P.cloudsFromImage ? 1 : 0); this.u1f('uEmFromImg', P.emissiveFromImage ? 1 : 0);
+      this.u1f('uClFromL', P.cloudsFromImage || opt.cloud ? 1 : 0); this.u1f('uEmFromImg', P.emissiveFromImage ? 1 : 0);
     }
     if (type === 'paint') {
       this.sampler('uPA', r.pa); this.sampler('uPB', r.pb); this.sampler('uPC', r.pc); this.sampler('uPD', r.pd);
@@ -684,17 +699,18 @@ class Composer {
       if (k === 'terrace') a0 = [P.steps ?? 8, P.smooth ?? 0.4, 0, 0];
       this.u4f('uA0', a0); this.u4f('uA1', a1);
     }
-    if (type === 'filter') { this.sampler('uFA', tmp[0]); this.sampler('uFB', tmp[1]); this.sampler('uFC', tmp[2]); }
+    if (type === 'filter') { this.sampler('uFA', tmp[0]); this.sampler('uFB', tmp[1]); this.sampler('uFC', tmp[2]); this.sampler('uFD', tmp[3]); }
     if (gen) gen.bind(this, doc, L, gst);
     this.draw(dst, w, h, geo);
   }
   // what every layer pass binds: what's below, opacity, channels, masks
-  common(doc, L, src, iso) {
-    this.sampler('pA', src[0]); this.sampler('pB', src[1]); this.sampler('pC', src[2]);
+  common(doc, L, src, iso, cloud) {
+    this.sampler('pA', src[0]); this.sampler('pB', src[1]); this.sampler('pC', src[2]); this.sampler('pD', src[3]);
     const ch = L.channels || {}, mk = L.mask || {}, r = this.r(L);
-    this.u1f('uOpacity', L.opacity ?? 1); this.u1f('uIso', iso ? 1 : 0);
+    this.u1f('uOpacity', L.opacity ?? 1); this.u1f('uIso', iso ? 1 : 0); this.u1f('uCloudIn', !cloud ? 0 : L.type === 'filter' ? 2 : 1);
     this.u4f('uChan', [ch.color ? 1 : 0, ch.height ? 1 : 0, ch.rough ? 1 : 0, ch.emissive ? 1 : 0]);
-    this.u1f('uChanCl', ch.clouds ? 1 : 0);
+    // an adjustment changes colour or height only; in a cloud layer, Colour already is the clouds (paint has both)
+    this.u1f('uChanCl', ch.clouds && L.type !== 'adjust' && !(cloud && ch.color && L.type !== 'paint') ? 1 : 0);
     this.sampler('uMaskTex', mk.paint && r.mask ? r.mask : this.white);
     this.u1f('uHasMask', mk.paint && r.mask ? 1 : 0); this.u1f('uMaskInv', mk.invert ? 1 : 0);
     const win = (m) => m && m.on ? [1, m.min ?? 0, m.max ?? 1, m.soft ?? 0.02] : [0, 0, 0, 0];
@@ -705,13 +721,13 @@ class Composer {
   }
   // a parent's result g (drawn alone, then its children) over src by the parent's opacity and masks; its blend modes
   // are already in g
-  groupPass(doc, L, src, dst, w, h, geo, g) {
+  groupPass(doc, L, src, dst, w, h, geo, g, cloud) {
     this.use(this.prog('layer:group', HEAD + NOISE + BLEND + LAYER_COMMON + LAYER_CODE.group + LAYER_MAIN));
-    this.common(doc, L, src, false);
+    this.common(doc, L, src, false, cloud);
     this.u1i('uBlend', 0); this.u1i('uHBlend', 0);
     this.u1f('uRegion', L.region ? -2 : -1);
     this.gradient(null);
-    this.sampler('uGrA', g[0]); this.sampler('uGrB', g[1]); this.sampler('uGrC', g[2]);
+    this.sampler('uGrA', g[0]); this.sampler('uGrB', g[1]); this.sampler('uGrC', g[2]); this.sampler('uGrD', g[3]);
     this.draw(dst, w, h, geo);
   }
   gradient(g, sfx = '') {   // into uGN, uGP, uGC (+ sfx: generators have more than one)
@@ -723,7 +739,7 @@ class Composer {
   }
   finish(doc, acc, outs, w, h, geo, normalGL) {
     this.use(this.prog('finish', FINISH_FS));
-    this.sampler('sA', acc[0]); this.sampler('sB', acc[1]); this.sampler('sC', acc[2]);
+    this.sampler('sA', acc[0]); this.sampler('sB', acc[1]); this.sampler('sC', acc[2]); this.sampler('sD', acc[3]);
     this.u1f('bumpK', this.bumpK(doc)); this.u1f('aoK', doc.ao ?? 0.6); this.u1f('normalGL', normalGL ? 1 : 0);
     this.u1i('part', 0); this.draw(outs.slice(0, 3), w, h, geo);
     this.u1i('part', 1); this.draw(outs.slice(3, 5), w, h, geo);
@@ -932,5 +948,5 @@ function toHalf(v) {
 }
 
 window.Composer = Composer;
-window.ComposerConst = {BLENDS, HBLENDS, NOISE_KINDS, ADJ_KINDS, REGIONS, HEAD, NOISE, seedOf, hex3, layerTree, flattenTree};
+window.ComposerConst = {BLENDS, HBLENDS, NOISE_KINDS, ADJ_KINDS, REGIONS, HEAD, NOISE, seedOf, hex3, layerTree, flattenTree, onlyClouds};
 })();

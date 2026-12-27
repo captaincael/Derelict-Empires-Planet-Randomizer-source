@@ -18,7 +18,7 @@ A planet is a stack of layers, as in Photoshop. The stack is composited on the G
   - **Paint:** brushes.
   - **Adjustment:** hue/saturation, brightness/contrast, levels, gradient map (by brightness or height), threshold, invert, posterize/terraces. It works on colour or on height.
   - **Blur:** blurs what's below it, across the seam.
-- **Children:** a layer can be the child of another (drag it onto the middle of the other layer's row; dragging onto a row's top or bottom edge puts it above or below that row, at its level, which also takes it out of a parent; Ctrl+Alt+G makes the selected layer a child of the one below it, or takes it out). Children change only their parent: a child blur blurs just the parent, a child adjustment recolours just the parent, and a child noise or paint layer is clipped to the parent. The parent is drawn alone at full strength, its children run on that bottom to top, and the result is mixed in by the parent's opacity, masks and blend modes. A blur weighs by the parent's coverage, so transparent parts don't bleed in. Children can have children. Moving, duplicating or deleting a parent takes its children along.
+- **Children:** a layer can be the child of another (drag it onto the middle of the other layer's row; dragging onto a row's top or bottom edge puts it above or below that row, at its level, which also takes it out of a parent; Ctrl+Alt+G makes the selected layer a child of the one below it, or takes it out). Children change only their parent: a child blur blurs just the parent, a child adjustment recolours just the parent, and a child noise or paint layer is clipped to the parent. The parent is drawn alone at full strength, its children run on that bottom to top, and the result is mixed in by the parent's opacity, masks and blend modes. A blur weighs by the parent's coverage, so transparent parts don't bleed in. Inside a layer that draws only clouds, children work on the clouds as a picture: an image's, fill's, noise's or paint's brightness (its largest channel) is how much cloud there is and its colour tints them, and adjustments, blurs and blend modes change the clouds. Children can have children. Moving, duplicating or deleting a parent takes its children along.
   - **Generators** (their own row): layer types that build a whole part of the planet from a few settings. See below.
 - **Every layer** has these settings:
   - Visibility and opacity.
@@ -137,6 +137,14 @@ The 3D view draws the planet as the engine does in a galaxy level. `app/engine-r
 The level comes from the project's `Content/*.flecs`. If there is no project, the galaxy levels' values are used. The star's bearing and elevation and the orbit position are preview controls. Dragging moves the camera, and the lights stay fixed in the world.
 
 Not shown: bloom (0 in the galaxy levels), screen-space AO and shadows.
+
+## The Atmosphere section
+**Atmosphere**, under the layers on the Textures tab, sets the shell round the planet (`<Name>_Atmosphere.hbmat`): **Haze** (amount, colour, height) and **Clouds** (colour, opacity, rotation), each with its own switch. The clouds' shapes are layers: "Drawn by" selects the ones that draw them, **+ Add clouds** makes one if there are none, and **Use an image…** loads a picture as the clouds (bright is cloud, black is clear sky, and its colours tint them unless **Colours from the image** is off), inside the cloud layer. `_Clouds` holds the clouds' colour (linear) × their amount, so white clouds are the grey map they always were. The settings belong to the document (`doc.atmosphere`): saved in the `.dplanet`, and undone with Ctrl+Z.
+
+To test it, in the preview only:
+- **Day**, **Day/night line** and **Backlit** put the star behind the camera, to the side, and mostly behind the planet (a thin crescent).
+- **Clouds 50× faster** makes their turning visible: at 0.002 they turn once in 500 s.
+- **Level sun** (Preview section) off leaves only the star, as in a level without a sun.
 
 ## Export to Hyperborea (H, or the Hyperborea tab)
 Every export writes these files into the project (`Content/assets/...`):

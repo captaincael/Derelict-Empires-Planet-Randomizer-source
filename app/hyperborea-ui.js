@@ -13,9 +13,18 @@ let openType = '';        // the type expanded in the left list
 const thumbs = new Map(); // folder -> data URL
 
 // ---------- material options ----------
-const MAT_DEFAULTS = {atmosphere: 0.6, atmoAuto: true, atmoColor: [0.45, 0.65, 1.0], atmoHeight: 0.5, glow: 1, clouds: true, cloudOpacity: 0.9, cloudSpeed: 0.002};
+const MAT_DEFAULTS = {haze: true, atmosphere: 0.6, atmoAuto: true, atmoColor: [0.45, 0.65, 1.0], atmoHeight: 0.5, glow: 1, clouds: true, cloudOpacity: 0.9, cloudSpeed: 0.002, cloudColor: [0.88, 0.88, 0.88], cloudTint: true};
 let MAT = Object.assign({}, MAT_DEFAULTS, JSON.parse(LS.get('hbMat') || '{}'));
 const saveMat = () => { LS.set('hbMat', JSON.stringify(MAT)); window.dispatchEvent(new Event('hbmat')); }; // the preview recompiles
+// The atmosphere's part of them belongs to the document (doc.atmosphere): saved with it, undone with it, and edited in the
+// Atmosphere section under the layers. A new document starts with the settings in use.
+const ATMO_KEYS = ['haze', 'atmosphere', 'atmoAuto', 'atmoColor', 'atmoHeight', 'clouds', 'cloudOpacity', 'cloudSpeed', 'cloudColor', 'cloudTint'];
+const atmosphere = () => JSON.parse(JSON.stringify(Object.fromEntries(ATMO_KEYS.map(k => [k, MAT[k]]))));
+function stampDoc() { const d = window.LAYERS && window.LAYERS.doc; if (d) d.atmosphere = atmosphere(); }
+function setAtmo(o, key) {   // an edit: one undo step (a slider's drag is one)
+  if (window.LAYERS && window.LAYERS.doc) window.LAYERS.planet.beforeChange(key ? 'atmo.' + key : '');
+  Object.assign(MAT, o); stampDoc(); saveMat();
+}
 const lin2hex = c => '#' + c.map(v => Math.round(255 * Math.pow(Math.max(0, Math.min(1, v)), 1 / 2.2)).toString(16).padStart(2, '0')).join('');
 const hex2lin = h => [1, 3, 5].map(i => Math.pow(parseInt(h.substr(i, 2), 16) / 255, 2.2));
 
@@ -26,6 +35,12 @@ function log(t, cls) {
 }
 
 // ---------- layout ----------
+const HAZE_ROWS = `    <div class="row"><label title="How thick the glowing haze round the planet is (0 = none). A planet from the Planet menu scales it by its Pressure: none on an airless one">Amount</label><input type="range" min="0" max="2" step="0.01" id="hbAtmo"><output id="hbAtmoV"></output></div>
+    <div class="row" style="grid-template-columns:96px 1fr auto"><label>Colour</label><input type="color" id="hbAtmoCol"><label class="chk" style="margin:0" title="Take the colour from the planet's palette, as the preview does"><input type="checkbox" id="hbAtmoAuto">auto</label></div>
+    <div class="row"><label title="How far the haze reaches above the ground">Height</label><input type="range" min="0.05" max="1" step="0.01" id="hbHaze"><output id="hbHazeV"></output></div>`;
+const CLOUD_ROWS = `    <div class="row" style="grid-template-columns:96px 1fr auto"><label title="The clouds' colour in full light; the star's own colour tints it">Colour</label><input type="color" id="hbClCol"><button class="mini" id="hbClColReset" title="Back to white clouds">Reset</button></div>
+    <div class="row"><label>Opacity</label><input type="range" min="0" max="1" step="0.01" id="hbClOp"><output id="hbClOpV"></output></div>
+    <div class="row"><label title="Turns round the planet per second">Rotation</label><input type="range" min="-0.02" max="0.02" step="0.0005" id="hbClSp"><output id="hbClSpV"></output></div>`;
 function build() {
   $('hbLeft').innerHTML = `
   <section>
@@ -60,13 +75,8 @@ function build() {
   </section>
   <section>
     <h2>Material</h2>
-    <div class="row"><label title="How thick the glowing haze round the planet is (0 = none). A planet from the Planet menu scales it by its Pressure: none on an airless one">Haze</label><input type="range" min="0" max="2" step="0.01" id="hbAtmo"><output id="hbAtmoV"></output></div>
-    <div class="row" style="grid-template-columns:96px 1fr auto"><label>Haze colour</label><input type="color" id="hbAtmoCol"><label class="chk" style="margin:0" title="Take the colour from the planet's palette, as the preview does"><input type="checkbox" id="hbAtmoAuto">auto</label></div>
-    <div class="row"><label title="How far the haze reaches above the ground">Haze height</label><input type="range" min="0.05" max="1" step="0.01" id="hbHaze"><output id="hbHazeV"></output></div>
     <div class="row" id="hbGlowRow"><label title="Emissive x EmissiveGlow (lava)">Emissive glow</label><input type="range" min="0" max="8" step="0.05" id="hbGlow"><output id="hbGlowV"></output></div>
-    <label class="chk" id="hbCloudsRow"><input type="checkbox" id="hbClouds"> Clouds in the atmosphere (turning round the planet)</label>
-    <div class="row hbcl"><label>Cloud opacity</label><input type="range" min="0" max="1" step="0.01" id="hbClOp"><output id="hbClOpV"></output></div>
-    <div class="row hbcl"><label title="Turns round the planet per second">Cloud rotation</label><input type="range" min="-0.02" max="0.02" step="0.0005" id="hbClSp"><output id="hbClSpV"></output></div>
+    <div class="btns full"><button id="hbAtmoEdit" title="Haze and clouds: the Atmosphere section, under the layers on the Textures tab">☁ Edit the atmosphere…</button></div>
     <div class="hint">Two materials: the ground (basecolor, ORM, normal, emissive for lava), and <b>&lt;Name&gt;_Atmosphere</b>, the haze with the clouds in it, which the game draws on a slightly larger sphere. With no haze and no clouds there is only the ground.</div>
   </section>
   <section>
@@ -101,24 +111,60 @@ function build() {
     <div id="hbLog" class="plog" style="max-height:220px"></div>
   </section>`;
 
+  $('atmoSec').innerHTML = `
+    <h2 id="atmoHead" style="cursor:pointer" title="Show or hide this section"><span><span id="atmoFold">▾</span> Atmosphere</span><span class="stat" id="atmoState"></span></h2>
+    <div id="atmoBody">
+    <label class="chk" title="The glowing air round the planet"><input type="checkbox" id="hbHazeOn"> <b>Haze</b></label>
+    <div class="hbhz">
+${HAZE_ROWS}
+    <div class="hint" id="atmoAir"></div>
+    </div>
+    <label class="chk" id="hbCloudsRow" title="The Clouds map, turning round the planet inside the haze"><input type="checkbox" id="hbClouds"> <b>Clouds</b></label>
+    <div class="hbcl">
+${CLOUD_ROWS}
+    <label class="chk" title="An image's (or a fill's, noise's or paint's) own colours, inside the cloud layer, tint the clouds; Colour above multiplies them. Off: only their brightness counts"><input type="checkbox" id="hbClTint"> Colours from the image</label>
+    <div class="hint">Drawn by: <span id="atmoCloudLayers"></span></div>
+    </div>
+    <div class="btns full" id="atmoAddRow"><button id="atmoAdd" title="Add a noise layer that draws clouds only">+ Add clouds</button></div>
+    <div class="btns full"><button id="atmoImage" title="Load a picture as the clouds: bright is cloud, black is clear sky, and its colours tint them. It goes inside the cloud layer">▣ Use an image…</button></div>
+    <div class="surflbl" style="margin-top:10px">Test it (preview only)</div>
+    <div class="btns" id="atmoViews">
+      <button class="mini" data-view="day" title="The star behind the camera: the haze's colour and thickness">Day</button>
+      <button class="mini" data-view="dusk" title="The star to the side: the haze reddens along the day/night line">Day/night line</button>
+      <button class="mini" data-view="back" title="The star mostly behind the planet: a thin lit crescent, the haze glowing along its edge">Backlit</button>
+    </div>
+    <label class="chk" id="atmoFastRow" title="They turn once in 500 s at 0.002: too slow to see. Exports keep Cloud rotation as it is"><input type="checkbox" id="atmoFast"> Clouds 50× faster</label>
+    </div>`;
+  const fold = on => { $('atmoBody').classList.toggle('hidden', on); $('atmoFold').textContent = on ? '▸' : '▾'; LS.set('atmoFold', on ? '1' : '0'); };
+  fold(LS.get('atmoFold') === '1');
+  $('atmoHead').onclick = () => fold(!$('atmoBody').classList.contains('hidden'));
+  $('hbAtmoEdit').onclick = () => { fold(false); window.setMode('tex'); $('atmoSec').scrollIntoView({block: 'nearest'}); };
+  $('atmoViews').querySelectorAll('[data-view]').forEach(b => b.onclick = () => window.previewView(b.dataset.view));
+  $('atmoFast').onchange = () => window.previewCloudRate($('atmoFast').checked ? 50 : 1);
+  $('atmoAdd').onclick = () => { window.LAYERS.addClouds(); setMaterialOption('clouds', true, true); };
+  $('atmoImage').onclick = async () => { if (await window.LAYERS.addCloudImage()) setMaterialOption('clouds', true, true); };
+  $('hbHazeOn').onchange = () => { setAtmo({haze: $('hbHazeOn').checked}); syncMat(); };
+
   const slider = (id, key, fmt) => {
     const inp = $(id), out = $(id + 'V');
     const show = () => { out.textContent = fmt(+inp.value); };
     inp.value = MAT[key]; show();
-    inp.oninput = () => { MAT[key] = +inp.value; show(); saveMat(); };
+    inp.oninput = () => { show(); if (ATMO_KEYS.includes(key)) setAtmo({[key]: +inp.value}, key); else { MAT[key] = +inp.value; saveMat(); } syncState(); };
   };
   slider('hbAtmo', 'atmosphere', v => v.toFixed(2));
   slider('hbHaze', 'atmoHeight', v => v.toFixed(2));
   slider('hbGlow', 'glow', v => v.toFixed(2));
   slider('hbClOp', 'cloudOpacity', v => v.toFixed(2));
   slider('hbClSp', 'cloudSpeed', v => v.toFixed(4));
-  $('hbAtmoAuto').checked = MAT.atmoAuto;
   hexPicker($('hbAtmoCol'));
-  $('hbAtmoCol').value = lin2hex(MAT.atmoColor);
-  $('hbAtmoAuto').onchange = () => { MAT.atmoAuto = $('hbAtmoAuto').checked; saveMat(); syncMat(); };
-  $('hbAtmoCol').oninput = () => { MAT.atmoColor = hex2lin($('hbAtmoCol').value); MAT.atmoAuto = false; $('hbAtmoAuto').checked = false; saveMat(); };
-  $('hbClouds').checked = MAT.clouds;
-  $('hbClouds').onchange = () => { MAT.clouds = $('hbClouds').checked; saveMat(); syncMat(); };
+  $('hbAtmoAuto').onchange = () => { setAtmo({atmoAuto: $('hbAtmoAuto').checked}); syncControls(); };
+  $('hbAtmoCol').oninput = () => { setAtmo({atmoColor: hex2lin($('hbAtmoCol').value), atmoAuto: false}, 'atmoColor'); $('hbAtmoAuto').checked = false; };
+  hexPicker($('hbClCol'));
+  $('hbClCol').oninput = () => setAtmo({cloudColor: hex2lin($('hbClCol').value)}, 'cloudColor');
+  $('hbClTint').onchange = () => setAtmo({cloudTint: $('hbClTint').checked});
+  $('hbClColReset').onclick = () => { setAtmo({cloudColor: MAT_DEFAULTS.cloudColor.slice()}); syncControls(); };
+  $('hbClouds').onchange = () => { setAtmo({clouds: $('hbClouds').checked}); syncMat(); };
+  syncControls();
 
   $('hbName').oninput = () => { $('name').value = $('hbName').value; whereHint(); };
   $('name').addEventListener('input', () => { $('hbName').value = $('name').value; whereHint(); });
@@ -144,7 +190,38 @@ function syncMat() {
   $('hbGlowRow').classList.toggle('hidden', !mi.hasEmissive);
   $('hbCloudsRow').classList.toggle('hidden', !mi.hasClouds);
   document.querySelectorAll('.hbcl').forEach(r => r.classList.toggle('hidden', !mi.hasClouds || !MAT.clouds));
+  document.querySelectorAll('.hbhz').forEach(r => r.classList.toggle('hidden', !MAT.haze));
+  $('atmoAddRow').classList.toggle('hidden', mi.hasClouds);
+  $('atmoFastRow').classList.toggle('hidden', !mi.hasClouds || !MAT.clouds);
+  const d = window.LAYERS.doc, from = d ? d.layers.filter(l => l.visible && l.channels && l.channels.clouds && !['paint', 'adjust', 'filter'].includes(l.type)) : [];
+  $('atmoCloudLayers').innerHTML = from.map(l => `<button class="mini" data-l="${esc(l.id)}" title="Select this layer: its settings shape the clouds">${esc(l.name)}</button>`).join(' ') || 'paint';
+  $('atmoCloudLayers').querySelectorAll('[data-l]').forEach(b => b.onclick = () => { window.LAYERS.selectLayer(b.dataset.l); $('props').scrollIntoView({block: 'start'}); });
+  syncState();
   if (MAT.atmoAuto && window.getAtmoColor) $('hbAtmoCol').value = lin2hex(window.getAtmoColor());
+}
+// what the planet's atmosphere is now, in the section's heading, and the air its haze gets
+function syncState() {
+  if (!$('atmoState')) return;
+  const mi = window.getMapsInfo ? window.getMapsInfo() : {}, air = airOf(), haze = MAT.haze && MAT.atmosphere * air > 0, cl = mi.hasClouds && MAT.clouds;
+  $('atmoState').textContent = haze && cl ? 'haze + clouds' : haze ? 'haze' : cl ? 'clouds' : 'none';
+  $('atmoAir').textContent = air === 0 ? 'This planet has no air (Pressure 0 in the Planet menu), so it has no haze.' : air !== 1 ? `The planet's Pressure (Planet menu) scales the haze: × ${air.toFixed(2)}.` : '';
+}
+// the controls from MAT, without counting as an edit
+function syncControls() {
+  if (!$('hbAtmo')) return;
+  for (const [id, k, n] of [['hbAtmo', 'atmosphere', 2], ['hbHaze', 'atmoHeight', 2], ['hbGlow', 'glow', 2], ['hbClOp', 'cloudOpacity', 2], ['hbClSp', 'cloudSpeed', 4]]) { $(id).value = MAT[k]; $(id + 'V').textContent = (+MAT[k]).toFixed(n); }
+  $('hbHazeOn').checked = MAT.haze; $('hbAtmoAuto').checked = MAT.atmoAuto; $('hbAtmoCol').value = lin2hex(MAT.atmoColor); $('hbClouds').checked = MAT.clouds; $('hbClCol').value = lin2hex(MAT.cloudColor); $('hbClTint').checked = MAT.cloudTint;
+  syncMat();
+}
+// a document's atmosphere (opened, or an undo step's); a document without one takes the settings in use
+function useAtmosphere(a) {
+  if (a) { const all = Object.assign({}, MAT_DEFAULTS, a); Object.assign(MAT, JSON.parse(JSON.stringify(Object.fromEntries(ATMO_KEYS.map(k => [k, all[k]]))))); saveMat(); }
+  stampDoc(); syncControls();
+}
+// keep: part of the edit before it, not an undo step of its own
+function setMaterialOption(k, v, keep) {
+  if (ATMO_KEYS.includes(k) && !keep) setAtmo({[k]: v}); else { MAT[k] = v; stampDoc(); saveMat(); }
+  syncControls();
 }
 // How much air the planet has for its haze: from the Planet menu's Pressure (Earth 1, Mars about a sixth, none on an
 // airless one); 1 for a document made without the Planet generator.
@@ -244,10 +321,8 @@ async function loadGenerated(folder) {
 function setMaterialOptions(m) {
   if (!m) return;
   MAT = Object.assign({}, MAT_DEFAULTS, m);
-  saveMat();
-  for (const [id, k] of [['hbAtmo', 'atmosphere'], ['hbHaze', 'atmoHeight'], ['hbGlow', 'glow'], ['hbClOp', 'cloudOpacity'], ['hbClSp', 'cloudSpeed']]) { $(id).value = MAT[k]; $(id).oninput(); }
-  $('hbAtmoAuto').checked = MAT.atmoAuto; $('hbAtmoCol').value = lin2hex(MAT.atmoColor); $('hbClouds').checked = MAT.clouds;
-  syncMat();
+  stampDoc(); saveMat();
+  syncControls();
 }
 
 // themes a type is in: theme rel -> summed weight
@@ -398,7 +473,7 @@ window.HB = {
   shown() { $('hbName').value = $('name').value; syncMat(); whereHint(); },
   planetChanged() { if ($('hbGlowRow')) { syncMat(); $('hbTpl').textContent = window.getBiome() || 'custom'; if (document.activeElement !== $('hbName')) { $('hbName').value = $('name').value; whereHint(); } } },
   exportPlanet, setMaterialOptions, materialOptions, airOf,
-  setMaterialOption: (k, v) => { MAT[k] = v; if (k === 'clouds') $('hbClouds').checked = !!v; saveMat(); syncMat(); }, openParamsText, refresh,
+  setMaterialOption, useAtmosphere, openParamsText, refresh,
   _debug: {get info() { return INFO; }, typeRequest, materialOptions},
 };
 })();

@@ -270,7 +270,9 @@ function materialText(name, tex, opt) {
     node(16, "Multiply", 300, -850);
     node(17, "OneMinus", 600, -850);
     node(18, "Multiply", 900, -300);
-    link(13, 0, 14, 0); link(14, 1, 16, 0); link(15, 0, 16, 1); link(16, 0, 17, 0);
+    node(20, "Max", 150, -800); node(21, "Max", 225, -800);   // how much cloud: the largest channel of the coloured map
+    link(14, 1, 20, 0); link(14, 2, 20, 1); link(20, 0, 21, 0); link(14, 3, 21, 1);
+    link(13, 0, 14, 0); link(21, 0, 16, 0); link(15, 0, 16, 1); link(16, 0, 17, 0);
     link(2, 0, 18, 0); link(17, 0, 18, 1);
     baseOut = [18, 0];
     if (tex.Emissive) { node(19, "Multiply", 900, 100); link(emissiveOut[0], emissiveOut[1], 19, 0); link(17, 0, 19, 1); emissiveOut = [19, 0]; }
@@ -293,11 +295,11 @@ function materialText(name, tex, opt) {
 // w its power. Galaxy.cpp's kAtmosphereShell must be this scale: the graph works out the ground from it.
 const ATMO_SHELL = 1.05;
 const ATMO_SUFFIX = "_Atmosphere";
-const hazeOf = (opt) => Math.max(0, +(opt || {}).atmosphere || 0) * Math.max(0, +((opt || {}).air ?? 1) || 0);
+const hazeOf = (opt) => (opt || {}).haze === false ? 0 : Math.max(0, +(opt || {}).atmosphere || 0) * Math.max(0, +((opt || {}).air ?? 1) || 0);
 const hasAtmosphere = (tex, opt) => hazeOf(opt) > 0 || !!(tex.Clouds && (opt || {}).clouds);
 
-// opt: { atmosphere (0..: how thick), air (x that: the planet's own air, 0 for an airless one), atmoHeight (0..1 of the shell), atmoColor [r,g,b] 0..1 linear,
-//        clouds (bool), cloudOpacity, cloudSpeed, cloudColor }
+// opt: { haze (false: none), atmosphere (0..: how thick), air (x that: the planet's own air, 0 for an airless one), atmoHeight (0..1 of the shell), atmoColor [r,g,b] 0..1 linear,
+//        clouds (bool), cloudOpacity, cloudSpeed, cloudColor (x the map's own colours), cloudTint (false: only the map's amounts) }
 function atmosphereText(name, tex, opt) {
   const o = opt || {};
   const nodes = [], links = [];
@@ -352,7 +354,9 @@ function atmosphereText(name, tex, opt) {
     const map = add("TextureSample", `SamplerType "Linear" Texture "${tex.Clouds}"`, pan);
     const amount = add("ScalarParameter", `Name "CloudOpacity" Default "${(+o.cloudOpacity >= 0 ? +o.cloudOpacity : 0.9).toFixed(3)}"`);
     const low2 = inv(smooth(g2, g2 + (1 - g2) * 0.15, b2));
-    const cloud = mul(mul([map, 1], amount), low2);
+    // the map is the clouds' colour x their amount (its largest channel)
+    const cover = o.cloudTint === false ? add("Max", "", add("Max", "", [map, 1], [map, 2]), [map, 3]) : [map, 0];
+    const cloud = mul(mul(cover, amount), low2);
     const seen = mul(cloud, inv(haze));                                    // what the haze in front lets through
     const lit = mul(colour(o.cloudColor || [0.88, 0.88, 0.88]), plus(lights[0].cloud, lights[1].cloud));
     light = plus(light, mul(lit, seen));

@@ -38,6 +38,12 @@ for (const [atmosphere, cl] of [[0.6, false], [0, true], [0.6, true]]) {
 }
 assert(!hb.hasAtmosphere(tex, { atmosphere: 0, clouds: true }) && !hb.hasAtmosphere(Object.assign({ Clouds: "c" }, tex), { atmosphere: 0, clouds: false }));
 assert(!hb.hasAtmosphere(tex, { atmosphere: 0.6, air: 0 }), "no haze without air");
+assert(hb.atmosphereText("X", Object.assign({ Clouds: "c" }, tex), { clouds: true, cloudColor: [0.8, 0.1, 0.05] }).includes('RGB "0.8000 0.1000 0.0500"'), "the clouds' colour is exported");
+for (const tint of [true, false]) {   // the map's colours, or only its amounts
+  const t = Object.assign({ Clouds: "T/X/X_Clouds.tga" }, tex), a = E.compileGraph(E.parseHbmat(hb.atmosphereText("X", t, { clouds: true, cloudTint: tint })));
+  assert(a.ok, a.error); assert.strictEqual(/max\(/.test(a.body.split("hbSampC")[1] || ""), !tint, "cloudTint " + tint);
+}
+assert(!hb.hasAtmosphere(tex, { atmosphere: 0.6, haze: false }), "no haze when it is switched off");
 checks++;
 
 // the compiler's rules: casts, loops, missing inputs
