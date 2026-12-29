@@ -24,6 +24,12 @@ let selProv = -1, selCounty = -1, hoverProv = -1, hoverCounty = -1;
 let tool = 'select', targetMode = 'province', brushSize = 8, protect = true;
 let fillA = 0.45, showCounties = true, showLabels = true, view = '2d';
 
+// Ocean provinces have no counties: they aren't drawn, counted or saved (their pixels' county is -1, their province as
+// ever). The editor still keeps its cells there, which its tools and borders work on. The old Unreal project rebuilds a
+// colony's provinces from their counties' centres, so files for it need them: oceanCounties.
+let oceanCounties = false;
+const countyless = p => !oceanCounties && !!p && /[_.\/](Deep)?Ocean$/.test(p.terrain || '');
+
 const DEFAULT_STATE_ID = '00000000000000000000000000000000';
 
 function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -214,6 +220,8 @@ function assignNearest(seeds, seedBody, B) {
   return out;
 }
 
+// a water province is this many times the size of a land one, so it holds that many times the counties
+const WATER_SIZE = 1.75;
 let generating = null;
 function generate() { return generating || (generating = doGenerate().finally(() => { generating = null; })); }
 async function doGenerate() {
@@ -228,8 +236,8 @@ async function doGenerate() {
   cls = aware ? await fetchMask() : null;
   const R = rng(seed), mask = cls ? waterMask(cls) : new Uint8Array(N), ground = readGround();
   const B = bodies(mask, minShare, Math.max(2, Math.round(nP / 3)));
-  // provinces, then counties, by each body's area
-  const provsOf = share(nP, B.area, new Array(B.n).fill(1)), nC = Math.max(provsOf.reduce((a, b) => a + b, 0), +$('pgCounties').value | 0);
+  // provinces by each body's area, water's counting for less; then counties by area alone, so they're all about one size
+  const provsOf = share(nP, B.area.map((a, b) => B.water[b] ? a / WATER_SIZE : a), new Array(B.n).fill(1)), nC = Math.max(provsOf.reduce((a, b) => a + b, 0), +$('pgCounties').value | 0);
   const countiesOf = share(nC, B.area, provsOf);
   // county seeds: pixels of the body, by area
   const seeds = new Float64Array(nC * 3), seedBody = [];
@@ -272,7 +280,7 @@ async function doGenerate() {
   genMask = kindMap(mask, ground.mtn);
   changed();
   const live = provinces.filter(Boolean), nW = live.filter(p => wetProv[p.id]).length;
-  status(`Generated ${liveCounties()} counties → ${live.length} provinces` + (cls ? ` (${live.length - nW} land, ${nW} water)` : ''));
+  status(`Generated ${gameCounties()} counties → ${live.length} provinces` + (cls ? ` (${live.length - nW} land, ${nW} water)` : ''));
 }
 
 // The planet changed: a layout nobody has edited follows its new coastline, mountains and climate; an edited or loaded one is kept.
@@ -326,6 +334,7 @@ function clusterProvinces(provsOf, R) {
 }
 
 const liveCounties = () => { const d = derive(); return counties.filter(c => c && d.cPix[c.id] > 0).length; };
+const gameCounties = () => { const d = derive(); return counties.filter(c => c && d.cPix[c.id] > 0 && !countyless(provinces[c.prov])).length; };
 const liveProvinces = () => { const d = derive(); return provinces.filter(p => p && d.pCounties[p.id].length).length; };
 function dropEmptyCounties() { const d = derive(); for (const c of counties) if (c && !d.cPix[c.id]) counties[c.id] = null; derived = null; }
 function dropEmpty() {
@@ -596,9 +605,11 @@ function provinceFromCounty(c) {
 // ---------------- validation ----------------
 function validate() {
   const d = derive(), issues = [];
-  const nC = liveCounties(), nP = liveProvinces();
-  const cMin = +$('pvCMin').value, cMax = +$('pvCMax').value, pMin = +$('pvPMin').value, pMax = +$('pvPMax').value;
-  if (nC < cMin || nC > cMax) issues.push({ lvl: 'warn', msg: `${nC} counties (rule: ${cMin}–${cMax})` });
+  const nC = gameCounties(), nP = liveProvinces();
+  // the counties rule is for a whole surface: scaled to the part that has counties
+  const withC = provinces.filter(p => p && d.pCounties[p.id].length && !countyless(p)), part = withC.reduce((s, p) => s + d.pArea[p.id], 0) / (d.totalArea || 1);
+  const cMin = Math.floor(+$('pvCMin').value * part), cMax = Math.max(Math.ceil(+$('pvCMax').value * part), withC.length), pMin = +$('pvPMin').value, pMax = +$('pvPMax').value;
+  if (nC < cMin || nC > cMax) issues.push({ lvl: 'warn', msg: `${nC} counties (rule: ${cMin}–${cMax}${part < 0.999 ? ` for the ${Math.round(part * 100)}% that isn't ocean` : ''})` });
   if (nP < pMin || nP > pMax) issues.push({ lvl: 'warn', msg: `${nP} provinces (rule: ${pMin}–${pMax})` });
   if (d.unassigned) issues.push({ lvl: 'err', msg: `${d.unassigned} unassigned pixels`, fix: 'fix' });
   // county contiguity
@@ -638,10 +649,10 @@ function buildExport(dry) {
   const liveP = provinces.filter(p => p && d.pCounties[p.id].length).sort((a, b) => a.id - b.id);
   const provMap = {}; liveP.forEach((p, k) => provMap[p.id] = k);
   if (dry) return { provMap };
-  const liveC = counties.filter(c => c && d.cPix[c.id] > 0 && provMap[c.prov] !== undefined).sort((a, b) => a.id - b.id);
+  const liveC = counties.filter(c => c && d.cPix[c.id] > 0 && provMap[c.prov] !== undefined && !countyless(provinces[c.prov])).sort((a, b) => a.id - b.id);
   const cMap = new Int32Array(counties.length).fill(-1); liveC.forEach((c, k) => cMap[c.id] = k);
   const region = new Array(N), cop = new Array(N);
-  for (let i = 0; i < N; i++) { const c = county[i]; const cm = c >= 0 ? cMap[c] : -1; cop[i] = cm; region[i] = cm >= 0 ? provMap[counties[c].prov] : -1; }
+  for (let i = 0; i < N; i++) { const c = county[i]; const cm = c >= 0 ? cMap[c] : -1; cop[i] = cm; region[i] = provMap[provOfCounty(c)] ?? -1; }
   const uv = v => { const [x, y] = vecToUV(v[0], v[1], v[2]); return { x, y }; };
   const provs = liveP.map(p => ({
     provinceIndex: provMap[p.id],
@@ -681,7 +692,11 @@ function loadFromColony(j) {
   for (const s of (j.provinceStates || [])) if (provinces[s.provinceIndex]) { const st = Object.assign({}, s); delete st.provinceIndex; provinces[s.provinceIndex].state = st; }
   if (cop) {
     for (const c of (pf.counties || [])) { while (counties.length <= c.countyIndex) counties.push(null); counties[c.countyIndex] = { id: c.countyIndex, prov: c.owningProvinceIndex, seed: [1, 0, 0] }; }
-    for (let i = 0; i < N; i++) { const c = cop[i]; county[i] = c; if (c >= 0 && !counties[c]) { while (counties.length <= c) counties.push(null); counties[c] = { id: c, prov: rop ? rop[i] : -1, seed: [1, 0, 0] }; } }
+    const cell = new Map();   // a province without counties gets one cell to edit
+    for (let i = 0; i < N; i++) {
+      let c = cop[i];
+      if (c < 0 && rop && rop[i] >= 0) { if (!cell.has(rop[i])) cell.set(rop[i], newCounty(rop[i])); c = cell.get(rop[i]); }
+      county[i] = c; if (c >= 0 && !counties[c]) { while (counties.length <= c) counties.push(null); counties[c] = { id: c, prov: rop ? rop[i] : -1, seed: [1, 0, 0] }; } }
   } else {
     for (let i = 0; i < N; i++) { const r = rop[i]; county[i] = r; if (r >= 0 && !counties[r]) { while (counties.length <= r) counties.push(null); counties[r] = { id: r, prov: r, seed: [1, 0, 0] }; } }
   }
@@ -689,7 +704,7 @@ function loadFromColony(j) {
   loadedBuildings = j.placedBuildings || [];
   derived = null; selProv = -1; selCounty = -1;
   changed();
-  status(`Loaded ${liveCounties()} counties / ${liveProvinces()} provinces (${w}×${h})`);
+  status(`Loaded ${gameCounties()} counties / ${liveProvinces()} provinces (${w}×${h})`);
   void maxP;
 }
 
@@ -697,7 +712,7 @@ function loadFromColony(j) {
 function renderOverlay() {
   if (!county) return;
   const px = ovImg.data, a = Math.round(fillA * 255);
-  const cache = provinces.map(p => p ? p.color : null);
+  const cache = provinces.map(p => p ? p.color : null), noC = provinces.map(countyless);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = y * W + x, c = county[i], p = c >= 0 && counties[c] ? counties[c].prov : -1, o = i * 4;
     if (p < 0 || !cache[p]) { const s = ((x + y) >> 2) & 1; px[o] = s ? 255 : 120; px[o + 1] = 0; px[o + 2] = s ? 255 : 120; px[o + 3] = 200; continue; }
@@ -711,7 +726,7 @@ function renderOverlay() {
       else { px[o] = 12; px[o + 1] = 12; px[o + 2] = 16; px[o + 3] = 235; }
       continue;
     }
-    const cBorder = showCounties && (county[r] !== c || county[dn] !== c);
+    const cBorder = showCounties && !noC[p] && (county[r] !== c || county[dn] !== c);
     let al = a, rr = col[0], gg = col[1], bb = col[2];
     if (sel) { al = Math.min(255, a + 70); rr = rr * 0.6 + 102; gg = gg * 0.6 + 96; bb = bb * 0.6 + 40; }
     else if (hov) al = Math.min(255, a + 45);
@@ -903,7 +918,7 @@ function refreshPanels() {
     $('pSelName').value = p.name || '';
     $('pSelTerrain').value = p.terrain || '';
     const pct = (d.pArea[p.id] / (d.totalArea || 1) * 100).toFixed(2);
-    $('pSelInfo').textContent = `${d.pCounties[p.id].length} counties · ${pct}% of surface · neighbours: ${[...d.pAdj[p.id].keys()].sort((a, b) => a - b).join(', ') || 'none'}` + (p.deposits && p.deposits.length ? ` · ${p.deposits.length} deposit(s) kept` : '') + (selCounty >= 0 ? ` · selected county ${selCounty}` : '');
+    $('pSelInfo').textContent = `${countyless(p) ? 'no' : d.pCounties[p.id].length} counties · ${pct}% of surface · neighbours: ${[...d.pAdj[p.id].keys()].sort((a, b) => a - b).join(', ') || 'none'}` + (p.deposits && p.deposits.length ? ` · ${p.deposits.length} deposit(s) kept` : '') + (selCounty >= 0 ? ` · selected county ${selCounty}` : '');
   }
   // validation
   const v = validate();
@@ -923,7 +938,7 @@ function refreshPanels() {
     if (!q || !d.pCounties[q.id].length) continue;
     const row = document.createElement('div'); row.className = 'prow' + (q.id === selProv ? ' on' : '');
     const t = q.terrain ? q.terrain.split('.').pop().replace('DA_Terrain_', '') : '—';
-    row.innerHTML = `<span class="sw2" style="background:rgb(${q.color.join(',')})"></span><b>${q.id}</b><span class="nm">${q.name || ''}</span><span class="tt">${t}</span><span class="cc">${d.pCounties[q.id].length}</span>`;
+    row.innerHTML = `<span class="sw2" style="background:rgb(${q.color.join(',')})"></span><b>${q.id}</b><span class="nm">${q.name || ''}</span><span class="tt">${t}</span><span class="cc">${countyless(q) ? '—' : d.pCounties[q.id].length}</span>`;
     row.onclick = () => { selProv = q.id; selCounty = -1; changed(true); };
     list.appendChild(row);
   }
@@ -947,6 +962,7 @@ function buildUI() {
     <div class="row" style="grid-template-columns:96px 1fr"><label>Relax passes</label><input type="number" id="pgLloyd" value="2" min="0" max="10"></div>
     <div class="row" style="grid-template-columns:96px 1fr" title="Lakes and islands smaller than this share of the planet's surface join the province around them"><label>Min lake/isle %</label><input type="number" id="pgMinBody" value="0.1" min="0" max="5" step="0.05"></div>
     <label class="chk"><input type="checkbox" id="pgAware" checked> Follow coastlines (land/sea provinces separate)</label>
+    <label class="chk" title="Off: ocean provinces have no counties, on screen or in saved files. Hyperborea is fine with that; the old Unreal project rebuilds provinces from their counties, so turn it on before saving a file for it"><input type="checkbox" id="pgOceanC"> Counties in oceans (for Unreal files)</label>
     <div class="btns full"><button class="primary big" id="pgGo">Generate</button></div>
   </section>
   <section><h2>Edit bounds</h2>
@@ -1014,6 +1030,7 @@ function buildUI() {
   $('pBrush').oninput = e => setBrush(+e.target.value);
   $('pTarget').onchange = e => targetMode = e.target.value;
   $('pProtect').onchange = e => protect = e.target.checked;
+  $('pgOceanC').onchange = e => { oceanCounties = e.target.checked; changed(); };
   $('pUndo').onclick = undo; $('pRedo').onclick = redo;
   $('pcNewProv').onclick = () => selCounty >= 0 ? provinceFromCounty(selCounty) : status('Select a county first (Shift+click)');
   $('pcDissolve').onclick = () => selCounty >= 0 ? dissolveCounty(selCounty) : status('Select a county first (Shift+click)');
@@ -1035,7 +1052,7 @@ function buildUI() {
   $('pFit').onclick = () => { fit(); draw2D(); };
   $('pSelName').oninput = e => { if (provinces[selProv]) { genMask = null; provinces[selProv].name = e.target.value; draw2D(); } };
   $('pSelName').onchange = () => refreshPanels();
-  $('pSelTerrain').onchange = e => { if (provinces[selProv]) { push(); provinces[selProv].terrain = e.target.value; refreshPanels(); } };
+  $('pSelTerrain').onchange = e => { if (provinces[selProv]) { push(); provinces[selProv].terrain = e.target.value; changed(); } };
   $('pFiles').onchange = e => { if (e.target.value) $('pPath').value = e.target.value; };
   $('pLoad').onclick = async () => {
     const path = $('pPath').value.trim(); if (!path) return;

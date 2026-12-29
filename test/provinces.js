@@ -40,14 +40,17 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     let water = 0, mixed = 0, named = 0; const n = Object.keys(pa).length;
     for (const p in pa) { const f = (pw[p] || 0) / pa[p]; if (f > 0.5) water++; wrong += Math.min(f, 1 - f) * pa[p]; if (f > 0.25 && f < 0.75) mixed++;
       if (/Ocean|Lake|Lava/.test(provinces[p].terrain) === f > 0.5) named++; }
-    const v = PROV._debug.validate();
-    return { n, water, land: n - water, mixed, named, counties: v.nC, sea: sea / tot, iced: iced / tot, wrong: wrong / tot, issues: v.issues.map((i) => i.msg), errs: v.issues.filter((i) => i.lvl === "err").length, lakes: provinces.filter((p) => p && /Lake/.test(p.terrain)).length };
+    const v = PROV._debug.validate(), nc = {}; counties.forEach((c) => { if (c) nc[c.prov] = (nc[c.prov] || 0) + 1; });
+    const per = (wet) => { const k = Object.keys(pa).filter((p) => (pw[p] || 0) / pa[p] > 0.5 === wet && !/Lake/.test(provinces[p].terrain)); return k.length ? k.reduce((s, p) => s + nc[p], 0) / k.length : 0; };
+    return { n, water, land: n - water, perLand: per(false), perWater: per(true), mixed, named, counties: v.nC, sea: sea / tot, iced: iced / tot, wrong: wrong / tot, issues: v.issues.map((i) => i.msg), errs: v.issues.filter((i) => i.lvl === "err").length, lakes: provinces.filter((p) => p && /Lake/.test(p.terrain)).length };
   });
   const good = (m, what) => {
     console.log("   ", what, JSON.stringify(m));
     check(m.n === 35, `${what}: ${m.n} provinces of the 35 asked for (${m.land} land, ${m.water} water, ${m.lakes} lakes)`);
     check(m.wrong < 0.02 && m.mixed === 0, `${what}: ${(m.wrong * 100).toFixed(2)}% of the surface on the wrong side of the coast`);
-    check(Math.abs(m.water / m.n - m.sea) < 0.15, `${what}: water provinces go by the sea's share (${(m.sea * 100).toFixed(0)}%, ${(m.iced * 100).toFixed(0)}% under ice)`);
+    const w = m.sea / 1.75;   // WATER_SIZE in provinces.js
+    check(Math.abs(m.water / m.n - w / (w + 1 - m.sea)) < 0.15, `${what}: water provinces go by the sea's share, each 1.75 x a land one (${(m.sea * 100).toFixed(0)}%, ${(m.iced * 100).toFixed(0)}% under ice)`);
+    if (m.sea > 0.2 && m.sea < 0.9) check(m.perWater > m.perLand * 1.15, `${what}: ocean provinces are bigger (${m.perWater.toFixed(1)} cells each, land ${m.perLand.toFixed(1)})`);
     check(m.named === m.n && m.errs === 0, `${what}: terrain types match, each province in one piece ${m.issues}`);
   };
   const shot = async (n) => { if (out) { fs.mkdirSync(out, { recursive: true }); await page.screenshot({ path: path.join(out, tpl.replace(/\W+/g, "") + "-" + n + ".png") }); } };
@@ -95,6 +98,24 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     await page.evaluate(() => window.LAYERS.newFromTemplate("Planet: Earth-like", 99));
     await settled();
     check((await sum()) === s0, "an edited layout is kept when the planet changes");
+    // oceans have no counties in the saved file, keep their provinces, and open again as they were
+    const ex = await page.evaluate(async () => {
+      await PROV._debug.generate();   // the merge above can leave a province in two pieces
+      const D = PROV._debug, look = () => { const d = D.buildExport().data, f = d.provinceField, oc = new Set(f.provinces.filter((p) => /Ocean$/.test(p.terrainType)).map((p) => p.provinceIndex)), own = {};
+        f.counties.forEach((c) => { own[c.owningProvinceIndex] = (own[c.owningProvinceIndex] || 0) + 1; });
+        let bad = 0, none = 0; d.countyOfPixel.forEach((c, i) => { const r = d.regionOfPixel[i]; if (r < 0) none++; if (oc.has(r) ? c !== -1 : !(c >= 0 && f.counties[c].countyIndex === c && f.counties[c].owningProvinceIndex === r)) bad++; });
+        return { d, oceans: oc.size, n: f.provinces.length, counties: f.counties.length, inOcean: f.counties.filter((c) => oc.has(c.owningProvinceIndex)).length, bare: f.provinces.filter((p) => !oc.has(p.provinceIndex) && !own[p.provinceIndex]).length, bad, none }; };
+      const a = look(); document.getElementById("pgOceanC").click(); const on = look(); document.getElementById("pgOceanC").click();
+      D.loadFromColony(JSON.parse(JSON.stringify(a.d))); const b = look(), errs = D.validate().issues.filter((i) => i.lvl === "err").map((i) => i.msg);
+      const same = ["regionOfPixel", "countyOfPixel"].every((k) => a.d[k].join() === b.d[k].join()) && JSON.stringify(a.d.provinceField.provinces.map((p) => [p.terrainType, p.neighborProvinceIndices])) === JSON.stringify(b.d.provinceField.provinces.map((p) => [p.terrainType, p.neighborProvinceIndices]));
+      const file = JSON.stringify(a.d), regionSame = a.d.regionOfPixel.join() === on.d.regionOfPixel.join(); for (const o of [a, on, b]) delete o.d;
+      return { a, on, b, errs, same, regionSame, file };
+    });
+    console.log("    export:", JSON.stringify(ex.a), "with ocean counties:", JSON.stringify(ex.on));
+    check(ex.a.oceans > 0 && ex.a.inOcean === 0 && ex.a.bad === 0 && ex.a.none === 0 && ex.a.bare === 0, `the saved file has ${ex.a.oceans} ocean provinces without counties, every pixel in a province, counties in all the others`);
+    check(ex.on.inOcean > ex.on.oceans && ex.regionSame, "Counties in oceans saves them, on the same provinces");
+    check(ex.same && ex.errs.length === 0, "the file opens again as it was " + ex.errs);
+    if (out) fs.writeFileSync(path.join(out, "export.json"), JSON.stringify(Object.assign({ schemaVersion: 1 }, JSON.parse(ex.file))));
   } finally { await app.close(); }
   if (errors.length) { console.log(errors.join("\n")); fails++; }
   process.exitCode = fails ? 1 : 0;
