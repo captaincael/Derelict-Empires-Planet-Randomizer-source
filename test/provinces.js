@@ -66,6 +66,21 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     await page.evaluate(() => { document.getElementById("pgSeed").value = 5; return PROV._debug.generate(); });
     good(await measure(), "Generate");
     await shot("generated");
+    // border detail: longer borders than straight ones, the same for the same seed, each county in one piece; drawn as smooth lines
+    const br = await page.evaluate(async () => {
+      const D = PROV._debug, e = document.getElementById("pgDetail"), was = e.value, run = async (v) => { e.value = v; await D.generate(); const { W, H, county } = D.getState(), reg = window.LAYERS.regions(W, true); let len = 0, h = 0;
+        const wat = (k) => k === 2 || k === 3 || k === 5 || k === 6;
+        for (let y = 40; y < H - 40; y++) for (let x = 0; x < W; x++) { const i = y * W + x, r = y * W + (x + 1) % W; h = (h * 31 + county[i]) | 0; for (const j of [r, i + W]) if (county[i] !== county[j] && wat(reg[i]) === wat(reg[j])) len++; }
+        return { len, h, n: D.validate().nC, errs: D.validate().issues.filter((k) => k.lvl === "err").length }; };
+      const flat = await run(0), full = await run(1), a = await run(was), b = await run(was);
+      const cv = PROV.overlayCanvas, c = document.createElement("canvas"); c.width = cv.width; c.height = 64; const x = c.getContext("2d"); x.drawImage(cv, 0, -cv.height / 2); const p = x.getImageData(0, 0, c.width, 64).data;
+      let dark = 0, drawn = 0; for (let i = 0; i < p.length; i += 4) { if (p[i + 3] > 40) drawn++; if (p[i + 3] > 200 && p[i] + p[i + 1] + p[i + 2] < 90) dark++; }
+      return { flat, full, a, b, w: cv.width, dark: dark / (p.length / 4), drawn: drawn / (p.length / 4) };
+    });
+    console.log("    borders:", JSON.stringify(br));
+    check(br.a.len > br.flat.len * 1.1 && br.full.len > br.a.len, `border detail makes ragged borders (${br.flat.len} straight, ${br.a.len} by default, ${br.full.len} at 1)`);
+    check(br.a.h === br.b.h && !br.flat.errs && !br.full.errs && !br.a.errs, "the same seed gives the same counties, each in one piece");
+    check(br.w === 4096 && br.drawn > 0.99 && br.dark > 0.001 && br.dark < 0.1, `the overlay draws thin lines (${(br.dark * 100).toFixed(1)}% of it)`);
     // terrain types against the maps: mountains from the regions, green and bare ground from the basecolor's own pixels
     const types = () => page.evaluate(() => {
       const L = window.LAYERS, c = L.composer, { W, H, county, counties, provinces } = PROV._debug.getState(); L.flush();

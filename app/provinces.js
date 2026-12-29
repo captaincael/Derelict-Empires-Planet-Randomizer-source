@@ -46,10 +46,9 @@ function setField(w, h) {
     }
   }
   county = new Int32Array(N).fill(-1);
-  PV.overlayCanvas.width = W; PV.overlayCanvas.height = H;
-  ovCtx = PV.overlayCanvas.getContext('2d'); ovImg = ovCtx.createImageData(W, H);
+  ovLab = new Int32Array(N * 2);
 }
-let ovCtx = null, ovImg = null;
+let ovLab = null;
 
 function provColor(id) {
   const h = (id * 0.618033988749895 + 0.13) % 1, s = 0.62, l = 0.52;
@@ -222,6 +221,49 @@ function assignNearest(seeds, seedBody, B) {
 
 // a water province is this many times the size of a land one, so it holds that many times the counties
 const WATER_SIZE = 1.75;
+// Fractal jittered Voronoi (boristhebrave.com/2026/08/29/fractal-jittered-voronoi-partitions), on the sphere: ever finer
+// layers of jittered points, each point in the county of the nearest point of the layer above, the seeds being the first
+// layer; a pixel is in the county of the nearest point of the last. Points only look to their own body, so counties stay
+// on their side of the coast. detail (0..1) is the first layer's spacing, against the article's half of a county's: the
+// size of the largest wiggles.
+function assignFractal(seeds, seedBody, B, seed, detail) {
+  const px = 2 * Math.PI / W, step = Math.sqrt(4 * Math.PI / seedBody.length) / 2 * detail;
+  if (step < px) return assignNearest(seeds, seedBody, B);
+  const byBody = Array.from({ length: B.n }, () => []); seedBody.forEach((b, s) => byBody[b].push(s));
+  const nearestSeed = (x, y, z, b) => { let best = -1, bd = -2; for (const s of byBody[b]) { const d = x * seeds[s * 3] + y * seeds[s * 3 + 1] + z * seeds[s * 3 + 2]; if (d > bd) { bd = d; best = s; } } return best; };
+  // a layer: rows of latitude, each cut into cells about as wide as it is high, one point in each
+  let up = null;
+  const nearest = (L, x, y, z, b) => {
+    const row = Math.min(L.rows - 1, Math.floor((0.5 - Math.asin(Math.max(-1, Math.min(1, y))) / Math.PI) * L.rows));
+    let lon = Math.atan2(z, x) / (2 * Math.PI); if (lon < 0) lon += 1;
+    let best = -1, bd = -2;
+    for (let r = Math.max(0, row - 2); r <= Math.min(L.rows - 1, row + 2); r++) {
+      const n = L.count[r], c = Math.floor(lon * n), all = n <= 7;   // near a pole: the whole row
+      for (let k = all ? 0 : -2; k <= (all ? n - 1 : 2); k++) {
+        const i = L.first[r] + (all ? k : ((c + k) % n + n) % n); if (L.body[i] !== b) continue;
+        const d = x * L.pos[i * 3] + y * L.pos[i * 3 + 1] + z * L.pos[i * 3 + 2]; if (d > bd) { bd = d; best = i; }
+      }
+    }
+    return best < 0 ? nearestSeed(x, y, z, b) : L.root[best];
+  };
+  for (let s = step, k = 0; s >= px; s /= 2, k++) {
+    const R = rng(seed + 7919 * (k + 1)), rows = Math.max(3, Math.round(Math.PI / s)), first = [], count = []; let n = 0;
+    for (let r = 0; r < rows; r++) { first.push(n); count.push(Math.max(3, Math.round(2 * rows * Math.sin((r + 0.5) / rows * Math.PI)))); n += count[r]; }
+    const L = { rows, first, count, pos: new Float64Array(n * 3), body: new Int32Array(n), root: new Int32Array(n) };
+    for (let r = 0, i = 0; r < rows; r++) for (let c = 0; c < count[r]; c++, i++) {
+      const v = (r + R()) / rows, u = (c + R()) / count[r], sl = Math.sin(v * Math.PI);
+      const x = sl * Math.cos(2 * Math.PI * u), y = Math.cos(v * Math.PI), z = sl * Math.sin(2 * Math.PI * u);
+      L.pos[i * 3] = x; L.pos[i * 3 + 1] = y; L.pos[i * 3 + 2] = z;
+      L.body[i] = B.of[Math.min(H - 1, Math.floor(v * H)) * W + Math.min(W - 1, Math.floor(u * W))];
+      L.root[i] = up ? nearest(up, x, y, z, L.body[i]) : nearestSeed(x, y, z, L.body[i]);
+    }
+    up = L;
+  }
+  const out = new Int32Array(N);
+  for (let i = 0; i < N; i++) out[i] = nearest(up, vec[i * 3], vec[i * 3 + 1], vec[i * 3 + 2], B.of[i]);
+  return out;
+}
+
 let generating = null;
 function generate() { return generating || (generating = doGenerate().finally(() => { generating = null; })); }
 async function doGenerate() {
@@ -264,6 +306,7 @@ async function doGenerate() {
     for (let s = 0; s < nC; s++) { const l = Math.hypot(sum[s * 3], sum[s * 3 + 1], sum[s * 3 + 2]); if (l > 0) { seeds[s * 3] = sum[s * 3] / l; seeds[s * 3 + 1] = sum[s * 3 + 1] / l; seeds[s * 3 + 2] = sum[s * 3 + 2] / l; } }
     asg = assignNearest(seeds, seedBody, B);
   }
+  asg = assignFractal(seeds, seedBody, B, seed, Math.max(0, Math.min(1, +$('pgDetail').value || 0)));
   counties = []; provinces = [];
   for (let s = 0; s < nC; s++) { const c = newCounty(-1, [seeds[s * 3], seeds[s * 3 + 1], seeds[s * 3 + 2]]); counties[c].body = seedBody[s]; }
   county = asg;
@@ -709,32 +752,84 @@ function loadFromColony(j) {
 }
 
 // ---------------- rendering: overlay ----------------
+// Drawn on the GPU at several times the field's size: each pixel's shares of the provinces and counties around it (a
+// 4 x 4 kernel) round the field's steps off, and where the two largest are equal is the border, drawn as a thin line.
+const OV_FS = `#version 300 es
+precision highp float; precision highp int; precision highp isampler2D;
+uniform isampler2D lab; uniform sampler2D cols; uniform ivec2 size; uniform float scale, fill, line; uniform int selP, hovP, selC; uniform bool showC;
+out vec4 o;
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, float(size.y) * scale - gl_FragCoord.y) / scale; ivec2 b = ivec2(floor(p - 0.5)) - 1;
+  ivec2 l[16]; vec3 w[16]; bool one = true;
+  for (int k = 0; k < 16; k++) {
+    ivec2 q = b + ivec2(k & 3, k >> 2); vec2 d = p - vec2(q) - 0.5;
+    float t = max(0.0, 1.0 - dot(d, d) / 4.0); w[k] = vec3(t * t, -t * d);   // the weight and its gradient
+    q.y = clamp(q.y, 0, size.y - 1); q.x = (q.x + size.x) % size.x; l[k] = texelFetch(lab, q, 0).xy;
+    if (l[k] != l[0]) one = false;
+  }
+  ivec2 me = l[0]; float dP = 1e3, dC = 1e3; int other = -9;
+  if (!one) {
+    vec3 A = vec3(-1), B = vec3(-1);
+    for (int i = 0; i < 16; i++) {
+      bool seen = false; vec3 s = vec3(0);
+      for (int j = 0; j < 16; j++) if (l[j].y == l[i].y) { if (j < i) { seen = true; break; } s += w[j]; }
+      if (seen) continue;
+      if (s.x > A.x) { B = A; other = me.y; if (A.x < 0.0) other = -9; A = s; me = l[i]; } else if (s.x > B.x) { B = s; other = l[i].y; }
+    }
+    if (B.x >= 0.0) dP = (A.x - B.x) / max(length(A.yz - B.yz), 1e-4);
+    A = vec3(-1); B = vec3(-1); int P = me.y;
+    for (int i = 0; i < 16; i++) {
+      if (l[i].y != P) continue;
+      bool seen = false; vec3 s = vec3(0);
+      for (int j = 0; j < 16; j++) if (l[j] == l[i]) { if (j < i) { seen = true; break; } s += w[j]; }
+      if (seen) continue;
+      if (s.x > A.x) { B = A; A = s; me = l[i]; } else if (s.x > B.x) B = s;
+    }
+    if (B.x >= 0.0) dC = (A.x - B.x) / max(length(A.yz - B.yz), 1e-4);
+  }
+  vec4 c = me.y < 0 ? vec4(0) : texelFetch(cols, ivec2(me.y & 1023, me.y >> 10), 0);
+  float al = fill; vec3 col = c.rgb;
+  if (c.a == 0.0) { bool s = ((int(p.x) + int(p.y)) >> 2 & 1) == 1; col = s ? vec3(1, 0, 1) : vec3(0.47, 0, 0.47); al = 0.78; }
+  else {
+    if (me.y == selP) { al = min(1.0, al + 0.27); col = col * 0.6 + vec3(0.4, 0.376, 0.157); } else if (me.y == hovP) al = min(1.0, al + 0.18);
+    if (me.x == selC) { al = min(1.0, al + 0.24); col = col * 0.5 + 0.5; }
+    float aa = 0.6 / scale;
+    if (showC && c.a > 0.75) { float k = 0.45 * (1.0 - smoothstep(line * 0.35 - aa, line * 0.35 + aa, dC)); float na = k + al * (1.0 - k); col = (col * al * (1.0 - k) + vec3(0.05) * k) / max(na, 1e-3); al = na; }
+    bool sel = selP >= 0 && (me.y == selP || other == selP); float hw = sel ? line : line * 0.6, k = 0.92 * (1.0 - smoothstep(hw - aa, hw + aa, dP));
+    float na = k + al * (1.0 - k); col = (col * al * (1.0 - k) + (sel ? vec3(1.0, 0.94, 0.47) : vec3(0.05, 0.05, 0.06)) * k) / max(na, 1e-3); al = na;
+  }
+  o = vec4(col * al, al);
+}`;
+let ov = null, ovLine = 0;
+function overlayGL() {
+  if (ov) return ov;
+  const gl = PV.overlayCanvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, preserveDrawingBuffer: true });
+  const sh = (t, s) => { const x = gl.createShader(t); gl.shaderSource(x, s); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error('Province overlay: ' + gl.getShaderInfoLog(x)); return x; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, '#version 300 es\nvoid main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 - 1.0, 0, 1); }')); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, OV_FS));
+  gl.linkProgram(prog); if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('Province overlay: ' + gl.getProgramInfoLog(prog));
+  gl.useProgram(prog); gl.bindVertexArray(gl.createVertexArray());
+  for (let k = 0; k < 2; k++) { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, gl.createTexture()); for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST); }
+  const u = n => gl.getUniformLocation(prog, n);
+  gl.uniform1i(u('lab'), 0); gl.uniform1i(u('cols'), 1);
+  return ov = { gl, u };
+}
+// the borders' width in field pixels: about the same on screen at any zoom of the flat map
+const lineWidth = () => view === '2d' ? Math.max(0.15, Math.min(1, 1.5 / s2)) : 0.4;
 function renderOverlay() {
   if (!county) return;
-  const px = ovImg.data, a = Math.round(fillA * 255);
-  const cache = provinces.map(p => p ? p.color : null), noC = provinces.map(countyless);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const i = y * W + x, c = county[i], p = c >= 0 && counties[c] ? counties[c].prov : -1, o = i * 4;
-    if (p < 0 || !cache[p]) { const s = ((x + y) >> 2) & 1; px[o] = s ? 255 : 120; px[o + 1] = 0; px[o + 2] = s ? 255 : 120; px[o + 3] = 200; continue; }
-    const col = cache[p];
-    const r = y * W + (x + 1) % W, l = y * W + (x - 1 + W) % W, u = y > 0 ? i - W : i, dn = y < H - 1 ? i + W : i;
-    const pr = provOfCounty(county[r]), pl = provOfCounty(county[l]), pu = provOfCounty(county[u]), pd = provOfCounty(county[dn]);
-    const pBorder = pr !== p || pl !== p || pu !== p || pd !== p;
-    const sel = p === selProv, hov = p === hoverProv;
-    if (pBorder) {
-      if (sel) { px[o] = 255; px[o + 1] = 240; px[o + 2] = 120; px[o + 3] = 255; }
-      else { px[o] = 12; px[o + 1] = 12; px[o + 2] = 16; px[o + 3] = 235; }
-      continue;
-    }
-    const cBorder = showCounties && !noC[p] && (county[r] !== c || county[dn] !== c);
-    let al = a, rr = col[0], gg = col[1], bb = col[2];
-    if (sel) { al = Math.min(255, a + 70); rr = rr * 0.6 + 102; gg = gg * 0.6 + 96; bb = bb * 0.6 + 40; }
-    else if (hov) al = Math.min(255, a + 45);
-    if (c === selCounty) { al = Math.min(255, al + 60); rr = rr * 0.5 + 127; gg = gg * 0.5 + 127; bb = bb * 0.5 + 127; }
-    if (cBorder) { rr = rr * 0.55; gg = gg * 0.55; bb = bb * 0.55; al = Math.max(al, 150); }
-    px[o] = rr; px[o + 1] = gg; px[o + 2] = bb; px[o + 3] = al;
-  }
-  ovCtx.putImageData(ovImg, 0, 0);
+  const { gl, u } = overlayGL(), cv = PV.overlayCanvas, w = Math.min(4096, W * 8), scale = w / W;
+  if (cv.width !== w || cv.height !== H * scale) { cv.width = w; cv.height = H * scale; }
+  for (let i = 0; i < N; i++) { const p = provOfCounty(county[i]); ovLab[i * 2] = county[i]; ovLab[i * 2 + 1] = provinces[p] ? p : -1; }
+  const rows = Math.max(1, Math.ceil(provinces.length / 1024)), cols = new Uint8Array(rows * 4096);
+  provinces.forEach((p, i) => { if (p) cols.set([...p.color, countyless(p) ? 128 : 255], i * 4); });
+  gl.activeTexture(gl.TEXTURE0); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32I, W, H, 0, gl.RG_INTEGER, gl.INT, ovLab);
+  gl.activeTexture(gl.TEXTURE1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1024, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, cols);
+  ovLine = lineWidth();
+  gl.viewport(0, 0, cv.width, cv.height);
+  gl.uniform2i(u('size'), W, H); gl.uniform1f(u('scale'), scale); gl.uniform1f(u('fill'), fillA); gl.uniform1f(u('line'), ovLine);
+  gl.uniform1i(u('selP'), selProv >= 0 ? selProv : -2); gl.uniform1i(u('hovP'), hoverProv >= 0 ? hoverProv : -2); gl.uniform1i(u('selC'), selCounty >= 0 ? selCounty : -2); gl.uniform1i(u('showC'), showCounties ? 1 : 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
   PV.overlayVersion++;
   draw2D();
 }
@@ -751,6 +846,7 @@ function draw2D() {
   const dpr = Math.min(devicePixelRatio || 1, 2), r = cv2.getBoundingClientRect();
   if (cv2.width !== (r.width * dpr | 0) || cv2.height !== (r.height * dpr | 0)) { cv2.width = r.width * dpr | 0; cv2.height = r.height * dpr | 0; }
   if (!fitDone) fit();
+  if (county && Math.abs(lineWidth() / ovLine - 1) > 0.15) { renderOverlay(); return; }   // zoomed: the borders keep their width on screen
   ctx2.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx2.fillStyle = '#07080b'; ctx2.fillRect(0, 0, r.width, r.height);
   const tw = W * s2;
@@ -762,7 +858,7 @@ function draw2D() {
     if (x0 + tw < 0) continue;
     ctx2.imageSmoothingEnabled = true;
     if (baseImg) ctx2.drawImage(baseImg, x0, oy, tw, H * s2);
-    ctx2.imageSmoothingEnabled = false;
+    ctx2.imageSmoothingQuality = 'high';
     ctx2.drawImage(PV.overlayCanvas, x0, oy, tw, H * s2);
     ctx2.strokeStyle = 'rgba(255,255,255,0.12)'; ctx2.lineWidth = 1; ctx2.strokeRect(x0 + 0.5, oy + 0.5, tw, H * s2);
   }
@@ -961,6 +1057,7 @@ function buildUI() {
     <div class="row" style="grid-template-columns:96px 1fr"><label>Seed</label><div class="seedrow"><input type="number" id="pgSeed"><button id="pgNewSeed">⟳</button></div></div>
     <div class="row" style="grid-template-columns:96px 1fr"><label>Relax passes</label><input type="number" id="pgLloyd" value="2" min="0" max="10"></div>
     <div class="row" style="grid-template-columns:96px 1fr" title="Lakes and islands smaller than this share of the planet's surface join the province around them"><label>Min lake/isle %</label><input type="number" id="pgMinBody" value="0.1" min="0" max="5" step="0.05"></div>
+    <div class="row" title="How far county and province borders wander: 0 is straight lines, 1 the most ragged"><label>Border detail</label><input type="range" id="pgDetail" min="0" max="1" step="0.05" value="0.6"><output id="pgDetailO">0.60</output></div>
     <label class="chk"><input type="checkbox" id="pgAware" checked> Follow coastlines (land/sea provinces separate)</label>
     <label class="chk" title="Off: ocean provinces have no counties, on screen or in saved files. Hyperborea is fine with that; the old Unreal project rebuilds provinces from their counties, so turn it on before saving a file for it"><input type="checkbox" id="pgOceanC"> Counties in oceans (for Unreal files)</label>
     <div class="btns full"><button class="primary big" id="pgGo">Generate</button></div>
@@ -1030,6 +1127,7 @@ function buildUI() {
   $('pBrush').oninput = e => setBrush(+e.target.value);
   $('pTarget').onchange = e => targetMode = e.target.value;
   $('pProtect').onchange = e => protect = e.target.checked;
+  $('pgDetail').oninput = e => { $('pgDetailO').textContent = (+e.target.value).toFixed(2); };
   $('pgOceanC').onchange = e => { oceanCounties = e.target.checked; changed(); };
   $('pUndo').onclick = undo; $('pRedo').onclick = redo;
   $('pcNewProv').onclick = () => selCounty >= 0 ? provinceFromCounty(selCounty) : status('Select a county first (Shift+click)');
@@ -1075,7 +1173,7 @@ function buildUI() {
   };
   $('pPng').onclick = async () => {
     const c = document.createElement('canvas'), k = Math.max(1, Math.round(2048 / W)); c.width = W * k; c.height = H * k;
-    const x = c.getContext('2d'); x.imageSmoothingEnabled = false;
+    const x = c.getContext('2d'); x.imageSmoothingQuality = 'high';
     const keep = fillA; fillA = 1; const ks = selProv, kh = hoverProv; selProv = -1; hoverProv = -1; renderOverlay();
     x.drawImage(PV.overlayCanvas, 0, 0, c.width, c.height);
     fillA = keep; selProv = ks; hoverProv = kh; renderOverlay();
@@ -1093,6 +1191,7 @@ function setView(v) {
   $('provCanvas').classList.toggle('hidden', v !== '2d');
   PV.show3DOverlay = v === '3d';
   draw2D();
+  renderOverlay();   // the borders' width goes by the view
 }
 
 document.addEventListener('keydown', e => {
