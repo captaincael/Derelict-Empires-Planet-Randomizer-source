@@ -94,7 +94,7 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
     // save and open again: the guide raster and the settings come back
     const file = path.join(profile, "Topo.dplanet");
     await page.evaluate(async (file) => { const p = window.LAYERS.payload(); await window.native.api("/api/doc/save", Object.assign({ path: file }, p)); }, file);
-    await page.evaluate(() => window.LAYERS.newFromTemplate("Terrain"));
+    await page.evaluate(() => window.LAYERS.newFromTemplate("Blank"));
     await page.evaluate((file) => window.LAYERS.openPath(file), file);
     await settle();
     check((await regAt(seaUV)) <= 1, "the saved document opens with its land guide");

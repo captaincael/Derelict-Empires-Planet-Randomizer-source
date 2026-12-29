@@ -166,7 +166,7 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     await page.click("#pmOk"); await settle();
     const file = path.join(profile, "planet.dplanet");
     await page.evaluate((p) => window.api("/api/doc/save", Object.assign({ path: p }, window.LAYERS.payload())), file);
-    await page.evaluate(() => window.LAYERS.newFromTemplate("Terrain", 1)); await settle();
+    await page.evaluate(() => window.LAYERS.newFromTemplate("Blank", 1)); await settle();
     await page.evaluate((p) => window.LAYERS.openPath(p), file); await settle();
     const re = await page.evaluate(() => { const d = window.LAYERS.doc; return { n: Object.keys(d.planets || {}).length, cc: d.planets[Object.keys(d.planets)[0]].cloudCover, types: d.layers.map((l) => l.type) }; });
     check(re.n === 1 && re.cc === 0.9 && re.types[0] === "planetTerrain", "the planet saves and opens again");

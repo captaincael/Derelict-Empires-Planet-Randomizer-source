@@ -42,6 +42,8 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
   await page.setViewportSize({ width: 1680, height: 960 });
   const shot = async (n) => { await page.waitForTimeout(700); await page.screenshot({ path: path.join(out, n + ".png") }); console.log("shot", n); };
   const settle = () => page.waitForTimeout(400);
+  // a planet's erosion comes from a worker, and changes the maps when it lands
+  const eroded = async () => { await page.waitForFunction(() => Object.entries(window.LAYERS.doc.planets).every(([id, p]) => { const F = (window.LAYERS.composer.planetFields || new Map()).get(id); return !(p.erosion > 0) || (F && F.ero); }), null, { timeout: 40000 }); await settle(); };
   // a map of the composite at uv (bytes as stored: basecolor sRGB)
   const px = (uv, map = "base") => page.evaluate(([uv, map]) => {
     const c = window.LAYERS.composer; window.LAYERS.flush();
@@ -56,29 +58,32 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
     await page.waitForFunction(() => window.LAYERS && window.LAYERS.finals() && window.maps.base, null, { timeout: 30000 });
     const box = await page.locator("#gl").boundingBox();
     const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-    await shot("01-terrain");
-    check((await page.evaluate(() => window.LAYERS.template())) === "Terrain" && (await nLayers()) > 5, "starts on the Terrain template");
+    await eroded();
+    await shot("01-start");
+    check((await page.evaluate(() => window.LAYERS.template())) === "Planet: Earth-like" && (await nLayers()) === 5, "starts on the Earth-like planet");
 
     // templates and seeds
-    await page.selectOption("#tplSel", "Volcanic");
+    check((await page.evaluate(() => window.LAYERS.TEMPLATES)).every((n) => n === "Blank" || n.startsWith("Planet: ")), "the templates are the planet presets and Blank");
+    await page.selectOption("#tplSel", "Planet: Lava world");
     await page.click("#tplNew");
-    await page.waitForFunction(() => window.LAYERS.template() === "Volcanic");
+    await page.waitForFunction(() => window.LAYERS.template() === "Planet: Lava world");
     await page.waitForFunction(() => window.getMapsInfo().hasEmissive, null, { timeout: 10000 });
-    check(true, "Volcanic has emissive lava");
-    await shot("02-volcanic");
+    check(true, "the lava world has emissive lava");
+    await shot("02-lava-world");
     const seed0 = await page.evaluate(() => window.LAYERS.doc.seed);
     await page.evaluate(() => document.activeElement && document.activeElement.blur());
     await page.keyboard.press("Space");
     const seed1 = await page.evaluate(() => window.LAYERS.doc.seed);
-    check(seed1 !== seed0 && (await page.inputValue("#name")) === `Volcanic_R${seed1}`, "Space gives new seeds and a new name");
+    check(seed1 !== seed0 && (await page.inputValue("#name")) === `Planet_Lava_world_R${seed1}`, "Space gives new seeds and a new name");
     await page.keyboard.press("Control+z");
     check((await page.evaluate(() => window.LAYERS.doc.seed)) === seed0, "undo brings the seeds back");
     await page.keyboard.press("Control+Shift+z");
     check((await page.evaluate(() => window.LAYERS.doc.seed)) === seed1, "redo");
 
     // layers: add, the properties panel, undo
-    await page.selectOption("#tplSel", "Terrain"); await page.click("#tplNew");
-    await page.waitForFunction(() => window.LAYERS.template() === "Terrain");
+    await page.selectOption("#tplSel", "Planet: Earth-like"); await page.click("#tplNew");
+    await page.waitForFunction(() => window.LAYERS.template() === "Planet: Earth-like");
+    await eroded();
     const n0 = await nLayers();
     await page.click('[data-add="noise"]');
     check((await nLayers()) === n0 + 1 && (await page.evaluate(() => window.LAYERS._debug.selected().type)) === "noise", "add a noise layer above the selection");
@@ -129,8 +134,8 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
     await shot("05-painted-flat");
     await page.click("#v3d");
 
-    // a mask on the Clouds layer: the brush hides the clouds where it paints
-    await page.evaluate(() => { const L = window.LAYERS, cl = L.doc.layers.find(l => l.name === "Clouds"); cl.params.bias = 0.6; L.selectLayer(cl.id); L.setTool("brush");
+    // a mask on a cloud layer (the planet's own clouds off): the brush hides the clouds where it paints
+    await page.evaluate(() => { const L = window.LAYERS; L.doc.layers.find(l => l.type === "planetClouds").visible = false; L.addClouds(); const cl = L._debug.selected(); cl.params.bias = 0.6; L.selectLayer(cl.id); L.setTool("brush");
       Object.assign(L.brush, { maskHide: true, size: 12 }); L._debug.requestCompose(0); });
     await settle();
     const uvc = await at(cx, cy + 40);
@@ -145,7 +150,7 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
     await page.evaluate((p) => window.api("/api/doc/save", Object.assign({ path: p }, window.LAYERS.payload())), docPath);
     check(fs.existsSync(docPath), "saved a .dplanet");
     const saved = await nLayers();
-    await page.evaluate(() => window.LAYERS.newFromTemplate("Desert"));
+    await page.evaluate(() => window.LAYERS.newFromTemplate("Planet: Desert"));
     await page.evaluate((p) => window.LAYERS.openPath(p), docPath);
     await settle();
     check((await nLayers()) === saved, "opened it with every layer");
@@ -177,7 +182,7 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
     // Hyperborea: a volcanic planet with a new planet type
     await page.click("#tabHb");
     await page.waitForFunction(() => document.querySelectorAll("#hbTypes .trow").length > 5);
-    await page.evaluate(() => window.LAYERS.newFromTemplate("Volcanic", 77));
+    await page.evaluate(() => window.LAYERS.newFromTemplate("Planet: Lava world", 77));
     await page.waitForFunction(() => window.getMapsInfo().hasEmissive, null, { timeout: 10000 });
     await page.fill("#hbName", "UITest Volcano");
     await page.selectOption("#hbMode", "create");
@@ -204,9 +209,9 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
     await shot("10-type-editor");
 
     // the library opens it as layers again
-    await page.evaluate(() => window.LAYERS.newFromTemplate("Terrain"));
+    await page.evaluate(() => window.LAYERS.newFromTemplate("Blank"));
     await page.click('.hbgen:has-text("UITest_Volcano")');
-    await page.waitForFunction(() => window.LAYERS.template() === "Volcanic", null, { timeout: 15000 });
+    await page.waitForFunction(() => window.LAYERS.template() === "Planet: Lava world", null, { timeout: 15000 });
     check((await page.evaluate(() => window.LAYERS.doc.seed)) === 77, "the library opens the planet's document");
 
     // an old generator's _params.json opens as image layers

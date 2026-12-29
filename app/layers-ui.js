@@ -90,78 +90,13 @@ function migrateTopobathy(d) {
   return d;
 }
 
-// ---------- templates: a starting stack for each of the old generator's biomes ----------
-const G = (...s) => s.map(([p, c]) => ({p, c}));
-const L = makeLayer;
-const land = (name, grad, o = {}) => L('noise', merge({name, channels: CH('chr'), params: {kind: 'fbm', scale: 1.4, octaves: 9, warp: 0.7, contrast: 1.3,
-  roughLow: 0.85, roughHigh: 0.72, gradient: grad}}, o));
-const ridges = (o = {}) => L('noise', merge({name: 'Mountain ridges', channels: CH('h'), heightBlend: 'add', region: 'mountain',
-  params: {kind: 'ridged', scale: 3.5, octaves: 8, heightLow: 0, heightHigh: 0.14}, mask: {height: {on: true, min: 0.6, max: 5, soft: 0.05}}}, o));
-const detail = (o = {}) => L('noise', merge({name: 'Detail', blend: 'overlay', opacity: 0.35, params: {kind: 'fbm', scale: 16, octaves: 6}}, o));
-// seas: deep and shallow colour (by height under the sea level), then the surface flattened to the sea level
-function sea(lv, deep, shallow, o = {}) {
-  const ch = o.emissive ? CH('cre') : CH('cr'), em = o.emissive ? {emissive: o.emissive, emissiveStrength: o.glow ?? 1.5} : {};
-  return [
-    L('fill', {name: o.deepName || 'Deep sea', channels: ch, region: o.region || 'deep', params: Object.assign({color: deep, rough: o.rough ?? 0.2}, em),
-      mask: {height: {on: true, min: -5, max: lv - 0.08, soft: 0.03}}}),
-    L('fill', {name: o.name || 'Shallows', channels: ch, region: o.region || 'water', params: Object.assign({color: shallow, rough: o.rough ?? 0.22}, em),
-      mask: {height: {on: true, min: lv - 0.08, max: lv, soft: 0.012}}}),
-    L('fill', {name: o.levelName || 'Sea level', channels: CH('h'), params: {height: lv}, mask: {height: {on: true, min: -5, max: lv, soft: 0.004}}}),
-  ];
-}
-const ice = (lat, o = {}) => L('fill', merge({name: 'Polar ice', channels: CH('cr'), region: 'ice', params: {color: '#e9eef4', rough: 0.5},
-  mask: {lat: {on: true, min: lat, max: 95, soft: 3}, edge: true, edgeAmount: 0.5, edgeScale: 4}}, o));
-const clouds = (bias, o = {}) => L('noise', merge({name: 'Clouds', channels: CH('k'), params: {kind: 'fbm', scale: 2.6, octaves: 8, warp: 1.3, contrast: 1.9, bias}}, o));
-const craters = (o = {}) => L('noise', merge({name: 'Craters', channels: CH('h'), heightBlend: 'add', params: {kind: 'craters', scale: 4, density: 0.45, depth: 0.6, rim: 0.35,
-  heightLow: -0.25, heightHigh: 0.25}}, o));
-const lavaCracks = (o = {}) => L('noise', merge({name: 'Lava cracks', channels: CH('ce'), region: 'lava', params: {kind: 'cellEdges', scale: 5, invert: true, contrast: 9, bias: -3.6,
-  alphaFromValue: true, gradient: G([0, '#c62a00'], [1, '#ff8a2a']), emissive: '#e04000', emissiveStrength: 0.7, emissiveByValue: true}}, o));
-const GREEN = G([0, '#2b4a22'], [0.52, '#3d6230'], [0.6, '#6c7a42'], [0.7, '#8a7356'], [0.82, '#8c8780'], [0.92, '#eef0f3']);
-const TEMPLATES = {
-  'Terrain': () => ({base: {color: '#3d6230'}, layers: [land('Continents', GREEN), ridges(), detail(), ...sea(0.52, '#0e2a49', '#1d5a7c'), ice(72), clouds(-0.38)]}),
-  'Archipelago': () => ({base: {color: '#3d6230'}, layers: [land('Islands', GREEN, {params: {scale: 3.2, warp: 0.9}}), ridges({params: {heightHigh: 0.08}}), detail(),
-    ...sea(0.6, '#0b3352', '#1f8aa0'), ice(78), clouds(-0.28)]}),
-  'Water': () => ({base: {color: '#3d6230'}, layers: [land('Sea floor', GREEN, {params: {scale: 2}}), detail(), ...sea(0.66, '#082646', '#17577a'), ice(70), clouds(-0.3)]}),
-  'Arid': () => ({base: {color: '#9a7046'}, layers: [land('Plains', G([0, '#4f4a2c'], [0.5, '#7d6a3e'], [0.62, '#a5804e'], [0.78, '#b99a6e'], [0.9, '#d8c9a8']),
-    {params: {roughLow: 0.9, roughHigh: 0.8}}), ridges(), detail(), ...sea(0.44, '#123248', '#2c6b78'), ice(80), clouds(-0.45)]}),
-  'Desert': () => ({base: {color: '#b98a55'}, layers: [land('Sands', G([0, '#6e4426'], [0.35, '#9c6a3c'], [0.6, '#c8945a'], [0.8, '#dcb27a'], [1, '#efd5a5']),
-    {params: {roughLow: 0.92, roughHigh: 0.88}}),
-    L('noise', {name: 'Dunes', channels: CH('ch'), blend: 'softlight', heightBlend: 'add', opacity: 0.8, params: {kind: 'ridged', scale: 22, stretch: 0.5, octaves: 4,
-      heightLow: 0, heightHigh: 0.03}}), ridges({params: {heightHigh: 0.1}}), ice(82), clouds(-0.6)]}),
-  'Barren': () => ({base: {color: '#7a7570'}, layers: [land('Regolith', G([0, '#3c3a38'], [0.4, '#5e5a56'], [0.7, '#86817b'], [1, '#b0aba4']), {params: {warp: 0.3, roughLow: 0.95, roughHigh: 0.85}}),
-    craters(), detail({opacity: 0.5})]}),
-  'Rocky-Unstable': () => ({base: {color: '#5a4c44'}, layers: [land('Crust', G([0, '#2a2220'], [0.45, '#4a3c34'], [0.7, '#6e5c50'], [1, '#9c8a7c']), {params: {warp: 1.2}}),
-    ridges({params: {scale: 5, heightHigh: 0.18}, mask: {height: {min: 0.5}}}), craters({opacity: 0.6}), lavaCracks({params: {scale: 3}, opacity: 0.7})]}),
-  'Frozen': () => ({base: {color: '#dfe7ef'}, layers: [land('Ice fields', G([0, '#8ea4b4'], [0.5, '#bccbd6'], [0.7, '#dde6ee'], [1, '#ffffff']), {params: {roughLow: 0.55, roughHigh: 0.5}}),
-    ridges({params: {heightHigh: 0.08}}), ...sea(0.46, '#3d6e8a', '#8fbfd4', {region: 'ice', rough: 0.3, deepName: 'Frozen sea', name: 'Thin ice'}), ice(30, {params: {color: '#f4f8fb'}}), clouds(-0.4)]}),
-  'Tundra': () => ({base: {color: '#6f7560'}, layers: [land('Steppe', G([0, '#3c4334'], [0.5, '#5d6650'], [0.65, '#7f8270'], [0.8, '#a19c8e'], [0.9, '#eef1f4']), {params: {roughLow: 0.9}}),
-    ridges(), detail(), ...sea(0.47, '#132c40', '#2a5468'), ice(55), clouds(-0.32)]}),
-  'Jungle': () => ({base: {color: '#1f4a1c'}, layers: [land('Canopy', G([0, '#14361a'], [0.55, '#1f5222'], [0.68, '#356b2a'], [0.8, '#5b6b3a'], [0.92, '#c9d0c4']), {params: {roughLow: 0.95, roughHigh: 0.85}}),
-    ridges({params: {heightHigh: 0.1}}), detail({opacity: 0.45}), ...sea(0.5, '#0d2f3f', '#1e6a66'), clouds(-0.28)]}),
-  'Volcanic': () => ({base: {color: '#2a2320'}, layers: [land('Basalt', G([0, '#14100e'], [0.45, '#241d19'], [0.65, '#3d322b'], [0.85, '#5e5046'], [1, '#7d6e62']), {params: {warp: 0.5, roughLow: 0.92, roughHigh: 0.78}}),
-    ridges({params: {heightHigh: 0.12}, mask: {height: {min: 0.62}}}),
-    lavaCracks({mask: {height: {on: true, min: -5, max: 0.62, soft: 0.04}}}),
-    ...sea(0.38, '#a8230a', '#e0561a', {region: 'lava', emissive: '#d03a00', glow: 0.7, rough: 0.6, deepName: 'Lava', name: 'Lava shore', levelName: 'Lava level'})]}),
-  'Lava Ocean': () => ({base: {color: '#2a2320'}, layers: [land('Crust', G([0, '#14100e'], [0.6, '#2a221d'], [1, '#5e5046']), {params: {scale: 2.2, warp: 0.9}}),
-    ...sea(0.6, '#9a2008', '#e0561a', {region: 'lava', emissive: '#d03a00', glow: 0.8, rough: 0.6, deepName: 'Lava', name: 'Lava shore', levelName: 'Lava level'}),
-    L('noise', {name: 'Floating crust', channels: CH('cer'), region: 'lava', params: {kind: 'fbm', scale: 7, octaves: 6, warp: 0.8, contrast: 4, bias: -0.45, alphaFromValue: true,
-      gradient: G([0, '#1a1412'], [1, '#2e2420']), roughLow: 0.9, roughHigh: 0.9, emissive: '#000000'}, mask: {height: {on: true, min: -5, max: 0.6, soft: 0.01}}})]}),
-  'Gas Giant': () => ({base: {color: '#c9a77a', rough: 0.9}, layers: [
-    L('noise', {name: 'Bands', channels: CH('cr'), params: {kind: 'bands', bands: 9, turbulence: 1.2, scale: 2, octaves: 6, roughLow: 0.9, roughHigh: 0.9,
-      gradient: G([0, '#7a5232'], [0.35, '#b88a5c'], [0.6, '#e3cfaa'], [0.8, '#c99b6a'], [1, '#f2e6cf'])}}),
-    L('noise', {name: 'Turbulence', blend: 'overlay', opacity: 0.45, params: {kind: 'fbm', scale: 5, warp: 1.6, stretch: 3, octaves: 7}}),
-    L('noise', {name: 'Storms', channels: CH('c'), params: {kind: 'cells', scale: 4, invert: true, contrast: 6, bias: -2, alphaFromValue: true,
-      gradient: G([0, '#b85a32'], [1, '#f4e8d8'])}})]}),
-  'Blank': () => ({layers: [L('paint', {name: 'Paint'})]}),
-};
-// the Planet generator's presets, as templates
-if (PM && PG) for (const n of PM.PRESET_NAMES) TEMPLATES['Planet: ' + n] = () => ({planet: n});
+// ---------- templates: the Planet generator's presets, and an empty document ----------
+const DEFAULT_TEMPLATE = 'Planet: Earth-like';
+const TEMPLATES = {'Blank': seed => Object.assign(newDoc({template: 'Blank', seed}), {layers: [makeLayer('paint', {name: 'Paint'})]})};
+for (const n of PM.PRESET_NAMES) TEMPLATES['Planet: ' + n] = seed => planetDoc(n, seed);
 const TEMPLATE_NAMES = Object.keys(TEMPLATES);
 function fromTemplate(name, seed) {
-  const t = TEMPLATES[name] ? TEMPLATES[name]() : TEMPLATES.Terrain();
-  if (t.planet) { const d = planetDoc(t.planet, seed); d.template = name; reseed(d, seed); return d; }
-  const d = newDoc({template: name, seed, base: t.base || {}});
-  d.layers = t.layers;
+  const d = (TEMPLATES[name] || TEMPLATES[DEFAULT_TEMPLATE])(seed);
   reseed(d, seed);
   return d;
 }
@@ -414,7 +349,7 @@ function addLayer(type) {
 }
 function addClouds() {   // on top of everything
   beforeChange('');
-  const l = clouds(-0.3); l.params.seed = rseed();
+  const l = makeLayer('noise', {name: 'Clouds', channels: CH('k'), params: {kind: 'fbm', scale: 2.6, octaves: 8, warp: 1.3, contrast: 1.9, bias: -0.3}});
   doc.layers.push(l); normalize();
   selId = l.id; onMask = false;
   renderAll(); requestCompose(layerIndex(l.id));
@@ -514,7 +449,7 @@ function buildPanel() {
   <section id="atmoSec"></section>
   <section id="toolSec"></section>
   <section id="props"></section>`;
-  $('tplSel').value = 'Terrain';
+  $('tplSel').value = DEFAULT_TEMPLATE;
   $('tplNew').onclick = () => { newFromTemplate($('tplSel').value); };
   $('rnd').onclick = () => newSeeds();
   $('rndAll').onclick = () => randomTemplate();
@@ -1052,7 +987,7 @@ window.LAYERS = {
   get composer() { return comp; },
   get doc() { return doc; },
   setPreviewSize(w) { if (!comp) return; comp.setDocSize(w, w / 2); requestCompose(0); },
-  init() { buildPanel(); return newFromTemplate('Terrain', 1234); },
+  init() { buildPanel(); return newFromTemplate(DEFAULT_TEMPLATE, 1234); },
   flush, finals: () => comp && comp.finals, regions: (w, seaIce) => (comp && comp.acc ? comp.regions(w, w / 2, seaIce) : null),
   template: () => (doc && doc.template) || '', autoName: () => autoName(), TEMPLATES: TEMPLATE_NAMES,
   newFromTemplate, newSeeds, randomTemplate, payload, stage, openPath, openFolder, openLegacy, openDialog, saveDialog,

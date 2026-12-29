@@ -10,7 +10,7 @@ A `.dplanet` or an old `_params.json` on the command line is opened.
 ## Layers (the Textures tab)
 A planet is a stack of layers, as in Photoshop. The stack is composited on the GPU (`app/composer.js`, WebGL2) into the maps every export writes, so what you see is what's exported.
 
-- **Templates:** one starting stack for each of the old generator's biomes (Terrain, Archipelago, Water, Arid, Desert, Barren, Rocky-Unstable, Frozen, Tundra, Jungle, Volcanic, Lava Ocean, Gas Giant), plus Blank. **New seeds** (Space) reseeds every noise layer; **Random template** (Shift+Space) picks one.
+- **Templates:** **Planet: <preset>** for each of the Planet generator's presets (Earth-like opens at the start), plus Blank. **New seeds** (Space) reseeds every noise layer and planet; **Random template** (Shift+Space) picks one.
 - **Layer types:**
   - **Fill:** one value.
   - **Noise:** fBm, ridged, billow, cells, cell edges, craters or gas bands. It is computed on the sphere, so there's no seam and no pinching at the poles. It has warp, stretch, contrast and bias, colour by value (a gradient), and height and roughness by value.
