@@ -26,18 +26,33 @@ uniform int uPN; uniform vec4 uPl[${MAXP}]; uniform vec3 uOm[${MAXP}];
 uniform vec3 uSeedOff;
 uniform float uContScale, uContWarp, uCoastRough, uPlateCrust, uPlateWarp;
 struct Plates { int i1; int i2; float bd; float conv; float crust; };
+float plateConv( vec3 q, int i, int j ) {   // how fast plates i and j close at q (> 0: they close)
+  vec3 t = uPl[j].xyz - uPl[i].xyz; t -= q * dot( q, t ); t /= max( length( t ), 1e-5 );   // towards the other plate
+  return dot( cross( uOm[i], q ) - cross( uOm[j], q ), t ); }
+// The crust and the closing speed blend over every plate nearby, not only the nearest two: where the second nearest
+// changes (near a point where three plates meet) those would jump, and cut a cliff through land and coast. With only two
+// plates near they are those two's own. Every sum is the same whichever plate is called nearest, so nothing jumps.
 Plates plates( vec3 P ) {
   vec3 s = P * 2.0 + uSeedOff;
   vec3 q = normalize( P + uPlateWarp * vec3( fbm( s + vec3( 1.3, 7.1, 4.4 ), 4, 2.0, 0.5 ), fbm( s + vec3( 8.2, 2.6, 5.9 ), 4, 2.0, 0.5 ),
                                             fbm( s + vec3( 3.7, 9.4, 0.8 ), 4, 2.0, 0.5 ) ) );
   float d1 = 9.0, d2 = 9.0; int i1 = 0, i2 = 0;
+  float nd[6]; int ni[6]; for( int k = 0; k < 6; ++k ) { nd[k] = 9.0; ni[k] = -1; }   // the six nearest
   for( int i = 0; i < min( uPN, ${MAXP} ) + uLoop0; ++i ) {
     float d = acos( clamp( dot( q, uPl[i].xyz ), -1.0, 1.0 ) );
-    if( d < d1 ) { d2 = d1; i2 = i1; d1 = d; i1 = i; } else if( d < d2 ) { d2 = d; i2 = i; } }
+    int id = i; for( int k = 0; k < 6; ++k ) if( d < nd[k] ) { float td = nd[k]; int ti = ni[k]; nd[k] = d; ni[k] = id; d = td; id = ti; } }
+  d1 = nd[0]; i1 = max( ni[0], 0 ); d2 = nd[1]; i2 = max( ni[1], 0 );
   Plates r; r.i1 = i1; r.i2 = i2; r.bd = ( d2 - d1 ) * 0.5;   // radians of arc to the boundary (about)
-  vec3 t = uPl[i2].xyz - uPl[i1].xyz; t -= q * dot( q, t ); t /= max( length( t ), 1e-5 );   // towards the other plate
-  r.conv = uPN > 1 ? dot( cross( uOm[i1], q ) - cross( uOm[i2], q ), t ) : 0.0;   // > 0: they close
-  r.crust = mix( 0.5 * ( uPl[i1].w + uPl[i2].w ), uPl[i1].w, smoothstep( 0.0, 0.14, r.bd ) );
+  // the sixth fades out, so which plate it is doesn't show either
+  float cut = ni[5] < 0 ? 0.0 : exp( ( d2 - nd[5] ) / 0.06 ), w[5], cr = 0.0, crw = 0.0, cv = 0.0, cvw = 0.0;
+  for( int k = 0; k < 5; ++k ) {
+    w[k] = ni[k] < 0 ? 0.0 : max( exp( ( d2 - nd[k] ) / 0.06 ) - cut, 0.0 ); if( ni[k] < 0 ) continue;
+    float s = smoothstep( 0.0, 0.28, nd[k] - d1 ), f = ( 1.0 - s ) / ( 1.0 + s );
+    if( ni[5] >= 0 ) { float s5 = smoothstep( 0.0, 0.28, nd[5] - d1 ); f = max( f - ( 1.0 - s5 ) / ( 1.0 + s5 ), 0.0 ); }
+    cr += f * uPl[ni[k]].w; crw += f; }
+  for( int i = 0; i < 4; ++i ) for( int j = i + 1; j < 5; ++j ) {
+    float ww = w[i] * w[j]; if( ww <= 0.0 ) continue; cv += ww * plateConv( q, ni[i], ni[j] ); cvw += ww; }
+  r.conv = cvw > 0.0 ? cv / cvw : 0.0; r.crust = crw > 0.0 ? cr / crw : uPl[i1].w;
   return r; }
 vec3 contP( vec3 P ) {
   vec3 p = P * uContScale + uSeedOff;

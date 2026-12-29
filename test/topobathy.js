@@ -91,6 +91,23 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
     await page.evaluate(() => window.LAYERS.redo());
     check((await regAt(seaUV)) <= 1, "redo brings it back");
 
+    // the plates' crust and closing speed have no jumps (they cut cliffs through land and coast where three plates meet)
+    const jumps = await page.evaluate(() => {
+      const c = window.LAYERS.composer, K = window.ComposerConst, T = window.GENERATORS.topobathy.parts, P0 = Object.values(window.LAYERS.doc.planets)[0], W = 1024, H = 512, out = [];
+      const t = c.tex(W, H, "rgba32f", null, { nearest: true });
+      for (const [seed, plates] of [[1234, 12], [7, 12], [99, 24], [21, 5], [3, 2]]) {
+        const P = Object.assign({}, P0, { seed, plates }), st = T.thresholds(c, P);
+        c.use(c.prog("test:jumps", K.HEAD + K.NOISE + T.LIB + T.ELEV + `out vec4 o; void main() { vec3 P = sphereP( mapUV() ), a = normalize( cross( P, vec3( 0.31, 0.9, 0.2 ) ) ), b = cross( P, a ); Plates p = plates( P ); float m = 0.0, n = 0.0;
+          for( int i = 0; i < 4 + uLoop0; ++i ) { Plates q = plates( normalize( P + ( i < 2 ? a : b ) * ( i % 2 == 0 ? 8e-4 : -8e-4 ) ) ); m = max( m, abs( p.crust - q.crust ) ); n = max( n, abs( p.conv - q.conv ) * exp( -p.bd * p.bd / 0.01 ) ); }
+          o = vec4( m, n, 0.0, 1.0 ); }`));
+        T.elevUniforms(c, P, st, null); c.draw([t], W, H, { fullW: W, fullH: H, offY: 0 });
+        const f = c.readFloat(t, 0, 0, W, H); let m = 0, bad = 0; for (let i = 0; i < f.length; i += 4) { const v = Math.max(f[i], f[i + 1]); if (!(v < 0.05)) bad++; m = Math.max(m, v); }
+        out.push({ seed, plates, bad, max: +m.toFixed(3) });
+      }
+      c.free(t); window.LAYERS._debug.requestCompose(0); return out;
+    });
+    check(jumps.every((j) => j.bad === 0), "no jumps where plates meet: " + JSON.stringify(jumps));
+
     // save and open again: the guide raster and the settings come back
     const file = path.join(profile, "Topo.dplanet");
     await page.evaluate(async (file) => { const p = window.LAYERS.payload(); await window.native.api("/api/doc/save", Object.assign({ path: file }, p)); }, file);

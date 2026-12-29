@@ -264,20 +264,22 @@ float riverCov( vec3 P, float px ) {
       float d = segDist( P, pk, icoFetch( uRivPos, int( to[j] ) ).xyz ), r = max( hw[j], 0.5 * px );
       cov = max( cov, min( hw[j] / ( 0.5 * px ), 1.0 ) * smoothstep( r + 0.5 * px, r - 0.5 * px, d ) ); } }
   return cov; }
+// the rivers' courses and the lakes' shores, bent by a noise about a cell across
+vec3 rivBend( vec3 P ) {
+  float s = 1.2 / float( uIcoN ); vec3 q = P / s + uRivSeed;
+  return normalize( P + 0.6 * s * vec3( rivFbm( q ), rivFbm( q + vec3( 3.7, 1.1, 5.9 ) ), rivFbm( q + vec3( 8.2, 6.4, 2.6 ) ) ) ); }
 // the lake level of the cells around (-9: none) and how far into lake cells P is
 vec2 lakeAt( vec3 P ) {
   ivec3 c; vec3 w; icoLocate( P, c, w );
   vec4 a = icoFetch( uLake, c.x ), b = icoFetch( uLake, c.y ), d = icoFetch( uLake, c.z );
   return vec2( max( a.x, max( b.x, d.x ) ), a.y * w.x + b.y * w.y + d.y * w.z ); }
 // the river at P (0..1; px: the pixel's size in radians), its course bent by a noise about a cell across
-float riverWater( vec3 P, float px ) {
-  float s = 1.2 / float( uIcoN ); vec3 q = P / s + uRivSeed;
-  return riverCov( normalize( P + 0.6 * s * vec3( rivFbm( q ), rivFbm( q + vec3( 3.7, 1.1, 5.9 ) ), rivFbm( q + vec3( 8.2, 6.4, 2.6 ) ) ) ), px ); }
+float riverWater( vec3 P, float px ) { return riverCov( rivBend( P ), px ); }
 // a lake at P (0..1): e the pixel's elevation, aaE its antialiasing; level: the lake's, in elevation (-9: none)
 // the shore is where the land meets the level, leaning toward the lake cells (about the relief detail's size), so a
 // shallow lake's floor detail doesn't break it into specks
 float lakeWater( vec3 P, float e, float aaE, out float level ) {
-  vec2 lk = lakeAt( P ); level = lk.x;
+  vec2 lk = lakeAt( rivBend( P ) ); level = lk.x;   // bent, or a small lake shows its cells' straight edges
   if( lk.x < -5.0 ) return 0.0;
   return smoothstep( 0.02, 0.15, lk.y ) * smoothstep( -aaE, aaE, lk.x - e + 0.03 * ( lk.y - 0.5 ) ); }`;
 
