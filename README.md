@@ -121,7 +121,7 @@ Any point on the sphere falls exactly in one lattice triangle, whose weights int
 
 ## What's the same
 - **Export, Send to UE5, Batch:** they work as before. Batch now uses new seeds, or a random template, for each planet.
-- **Provinces tab:** land and sea come from the layers' regions, and every province is on one side of the coast: the number you ask for is shared out over the continents, seas, lakes and islands by area. Ice over water counts as water; a frozen-solid sea counts as land. Lakes and islands under "Min lake/isle %" of the surface join what surrounds them. A layout you haven't edited is made again when the planet's coastline changes; an edited or loaded one is kept. Colony files come from the project's `data/colony_import`, and the terrain list from `data/Colony_Management/Terrain`.
+- **Provinces tab:** land and sea come from the layers' regions, and every province is on one side of the coast: the number you ask for is shared out over the continents, seas, lakes and islands by area. Ice over water counts as water; a frozen-solid sea counts as land. Lakes and islands under "Min lake/isle %" of the surface join what surrounds them. Terrain types come from the ground under each province: Mountain over 35% mountain ground and Hills over 25%, else Marsh, Forests, Jungle, Desert or Plains by the land cover drawn there (snow is Plains; planets made of plain layers go by the template's name). A layout you haven't edited is made again when the planet's coastline or mountains change, and its terrain follows the climate; an edited or loaded one is kept. Colony files come from the project's `data/colony_import`, and the terrain list from `data/Colony_Management/Terrain`.
 - **The old generator:** it stays in `engine/` with its parity test (`test/parity.js`, byte-identical with the Go v5 exe). It is used only to open old `_params.json` files.
 
 ## The 3D preview: the Hyperborea engine's render
@@ -190,7 +190,7 @@ node test/icogrid-gpu.js # the grid's GLSL against the JS, in a hidden Electron 
 node test/cells.js [dir] # the planet's elevation on the grid (agrees with the map, shares, cache, seed, land guide), its drainage, rainfall and runoff, the Rivers and Rainfall views, erosion (worker, shares kept, exports, 0 = unchanged), rivers and lakes in the result (land only, widths, lakes' water balance, Provinces' water)
 node test/drainage.js    # (in npm test) drainage: every cell reaches an outlet, lakes fill to their spill height, water is kept
 node test/erosion.js     # (in npm test) erosion: valleys, lakes drain, coast and height distribution kept, coarse and fine grids alike
-node test/provinces.js [template] [seed] [dir]  # Provinces: each on one side of the coast, the number asked for, sea ice as water, following a new planet, edits kept
+node test/provinces.js [template] [seed] [dir]  # Provinces: each on one side of the coast, the number asked for, sea ice as water, terrain types against the maps, following a new planet and climate, edits kept
 node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer): layers, painting, masks, undo, save/open, exports; scratch project + profile
 npm run build-win        # then copy dist/...-win32-x64 over Tools/Derelict-Empires-Planet-Studio-6.0-win64
 node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator

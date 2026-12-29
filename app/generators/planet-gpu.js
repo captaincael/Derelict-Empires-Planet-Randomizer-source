@@ -961,6 +961,28 @@ function stats(c, doc, id) {
   return {land: land / tot, meanT: T / tot, landT: land ? Tl / land : 0, landRH: land ? rhL / land : 0, landRain: land ? rain / land : 0, ice: ice / tot, mountains: land ? mtn / land : 0, cells: F.cells, tg: F.tg};
 }
 
+// what the ground is, for Provinces' terrain types (CPU, EW x EH): mountain ground (0..1), land temperature (C), and the
+// shares of trees, wetland, grass, bare ground and snow the Land cover paints there, without its patches
+function ground(c, doc, id) {
+  const F = c.planetFields && c.planetFields.get(id), P = doc.planets && doc.planets[id], T = M.coverTables();
+  if (!F || !P || !T) return null;
+  const C = c.readFloat(F.C, 0, 0, CW, CH), Ev = c.readFloat(F.E, 0, 0, EW, EH), n = EW * EH;
+  const out = {W: EW, H: EH, mtn: new Float32Array(n), T: new Float32Array(n), trees: new Float32Array(n), wet: new Float32Array(n), grass: new Float32Array(n), bare: new Float32Array(n), snow: new Float32Array(n)};
+  const step = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const axis = (v, ax) => Math.min(ax[2] - 1, Math.max(0, (v - ax[0]) / (ax[1] - ax[0]) * ax[2] - 0.5));
+  const vf = P.life === false ? 0 : Math.min(2, Math.max(0, P.vegDensity ?? 1)), f = [0, 0, 0, 0];
+  for (let y = 0; y < EH; y++) for (let x = 0; x < EW; x++) {
+    const i = y * EW + x, j = ((y >> 1) * CW + (x >> 1)) * 4, e = Ev[i * 4], t = C[j] + (P.lapse ?? -5.5) * Math.max(e, 0) * (P.peakKm ?? 8.8), rh = C[j + 1];
+    const a = axis(rh, T.h), b = axis(t, T.t), a0 = Math.floor(a), b0 = Math.floor(b), a1 = Math.min(a0 + 1, T.h[2] - 1), b1 = Math.min(b0 + 1, T.t[2] - 1), fa = a - a0, fb = b - b0;
+    const at = (tab, k) => (tab[(b0 * T.NH + a0) * 4 + k] * (1 - fa) + tab[(b0 * T.NH + a1) * 4 + k] * fa) * (1 - fb) + (tab[(b1 * T.NH + a0) * 4 + k] * (1 - fa) + tab[(b1 * T.NH + a1) * 4 + k] * fa) * fb;
+    const snow = at(T.G, 0) * step(0.12, 0.4, rh), room = Math.max(0, 1 - snow), mtn = e > 0 ? Ev[i * 4 + 3] : 0;
+    for (let k = 0; k < 3; k++) f[k] = at(T.F, k) * vf;
+    const vs = f[0] + f[1] + f[2], rock = Math.min(1, step(0.45, 0.9, e) * 0.5 + mtn * step(0, 0.08, e) * 0.3), s = (vs > room ? room / vs : 1) * (1 - rock);
+    out.mtn[i] = mtn; out.T[i] = t; out.trees[i] = f[0] * s; out.wet[i] = f[1] * s; out.grass[i] = f[2] * s; out.snow[i] = snow; out.bare[i] = Math.max(0, 1 - snow - vs * s);
+  }
+  return out;
+}
+
 if (G.topobathy) G.topobathy.hidden = true;   // the Planet generator took it over (old documents' Topobathy layers open as planets)
-window.PLANET_GPU = {ORDER, makeGroup, stats, riverData, lakeBalance, riverGeom, riverWarp, riverUniforms, riversOn, RIVERS, fields, cells, drainage, erosionPending, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
+window.PLANET_GPU = {ORDER, makeGroup, stats, ground, riverData, lakeBalance, riverGeom, riverWarp, riverUniforms, riversOn, RIVERS, fields, cells, drainage, erosionPending, planetOf, terrainOf, TYPES, common, COMMON, fluidE, fluidH, EW, EH, CW, CH};
 })();

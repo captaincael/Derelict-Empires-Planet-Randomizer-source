@@ -17,7 +17,8 @@ let loadedBuildings = [];             // placedBuildings from a loaded colony (f
 let loadedPath = '';
 let TERRAINS = [];
 let derived = null;                   // cached adjacency / centroids / areas
-let genMask = null;                   // the land/sea the layout was generated on; null once it is edited or loaded
+let genKinds = null;                  // for that layout: which provinces are water, and which of those lakes
+let genMask = null;                   // the land (0), water (1) and mountains (2) the layout was generated on; null once it is edited or loaded
 let undoStack = [], redoStack = [];
 let selProv = -1, selCounty = -1, hoverProv = -1, hoverCounty = -1;
 let tool = 'select', targetMode = 'province', brushSize = 8, protect = true;
@@ -142,6 +143,19 @@ const isWater = c => c === 2 || c === 3 || c === 5 || c === 6;
 
 const waterMask = m => { const w = new Uint8Array(N); for (let i = 0; i < N; i++) w[i] = isWater(m[i]) ? 1 : 0; return w; };
 
+// the planet's ground at the field's size: mountain share (its regions or the generator's, also under ice) and the
+// generator's cover (null on planets made of plain layers)
+function readGround() {
+  let g = null; try { g = window.getGround ? window.getGround() : null; } catch (e) { console.error(e); }
+  const mtn = new Float32Array(N), at = new Int32Array(g ? N : 0);
+  for (let y = 0, i = 0; y < H; y++) for (let x = 0; x < W; x++, i++) {
+    if (g) { at[i] = Math.floor((y + 0.5) / H * g.H) * g.W + Math.floor((x + 0.5) / W * g.W); mtn[i] = g.mtn[at[i]]; }
+    if (cls && cls[i] === 1) mtn[i] = 1;
+  }
+  return { mtn, at, cover: g };
+}
+const kindMap = (water, mtn) => water.map((w, i) => w ? 1 : mtn[i] > 0.5 ? 2 : 0);
+
 // The bodies the provinces fill: connected land or water, as {of: body per pixel, water: [0|1], area: [share of the
 // surface], n}. A lake or island smaller than minShare can't hold a province, so it joins what surrounds it, smallest
 // first; past maxBodies the next smallest go too, so the number of provinces holds.
@@ -212,7 +226,7 @@ async function doGenerate() {
   await new Promise(r => setTimeout(r, 10));
   if (fw !== W) setField(fw, fw / 2);
   cls = aware ? await fetchMask() : null;
-  const R = rng(seed), mask = cls ? waterMask(cls) : new Uint8Array(N);
+  const R = rng(seed), mask = cls ? waterMask(cls) : new Uint8Array(N), ground = readGround();
   const B = bodies(mask, minShare, Math.max(2, Math.round(nP / 3)));
   // provinces, then counties, by each body's area
   const provsOf = share(nP, B.area, new Array(B.n).fill(1)), nC = Math.max(provsOf.reduce((a, b) => a + b, 0), +$('pgCounties').value | 0);
@@ -252,21 +266,24 @@ async function doGenerate() {
   dropEmpty();
   const wetProv = provinces.map(() => 0), lake = provinces.map(() => 0);
   for (const c of counties) if (c) { wetProv[c.prov] = B.water[c.body]; lake[c.prov] = B.water[c.body] && B.area[c.body] < 0.01 ? 1 : 0; delete c.body; }
-  autoTerrain(false, cls ? { wet: wetProv, lake } : null);
+  genKinds = cls ? { wet: wetProv, lake } : null;
+  autoTerrain(false, genKinds, ground);
   selProv = -1; selCounty = -1;
-  genMask = mask;
+  genMask = kindMap(mask, ground.mtn);
   changed();
   const live = provinces.filter(Boolean), nW = live.filter(p => wetProv[p.id]).length;
   status(`Generated ${liveCounties()} counties → ${live.length} provinces` + (cls ? ` (${live.length - nW} land, ${nW} water)` : ''));
 }
 
-// The planet changed: a layout nobody has edited follows its new coastline; an edited or loaded one is kept.
+// The planet changed: a layout nobody has edited follows its new coastline, mountains and climate; an edited or loaded one is kept.
 async function followPlanet() {
   if (!PV.active || generating || !genMask || !$('pgAware').checked) return;
   const m = await fetchMask(); if (!m || !genMask || genMask.length !== N) return;
-  const w = waterMask(m); let diff = 0, tot = 0;
+  cls = m; const ground = readGround(), w = kindMap(waterMask(m), ground.mtn); let diff = 0, tot = 0;
   for (let i = 0; i < N; i++) { tot += area[i]; if (w[i] !== genMask[i]) diff += area[i]; }
-  if (diff / tot > 0.002) await generate();
+  if (diff / tot > 0.002) { await generate(); return; }
+  const before = provinces.map(p => p && p.terrain).join(); autoTerrain(false, genKinds, ground);
+  if (provinces.map(p => p && p.terrain).join() !== before) changed();
 }
 
 // provsOf: how many provinces each body gets. They grow over the body's counties, evenly by area.
@@ -320,9 +337,22 @@ function dropEmpty() {
 
 // ---------------- terrain ----------------
 function terrainPath(name) { return TERRAINS.find(t => t.endsWith('DA_Terrain_' + name)) || ''; }
-// kinds: which provinces are water, and which of those lakes, when generate() knows; else from the planet under them
-function autoTerrain(onlyEmpty, kinds) {
-  const d = derive(), biome = (window.getBiome ? window.getBiome() : '') || '';
+// A land province's terrain from the ground under it: g has its shares of mountain ground, trees, wetland, grass, bare
+// ground and snow, and its mean temperature. Snowfields and tundra are Plains: the game has no frozen terrain.
+function landTerrain(g) {
+  if (g.mtn > 0.35) return 'Mountain';
+  if (g.mtn > 0.25) return 'Hills';
+  if (g.wet > 0.08) return 'Marsh';
+  if (g.trees > 0.3 && g.trees >= g.bare) return g.T > 19 && g.trees > 0.45 ? 'Jungle' : 'Forests';
+  if (g.bare > 0.45 && (g.T > 5 || g.lifeless)) return 'Desert';
+  return 'Plains';
+}
+// kinds: which provinces are water, and which of those lakes, when generate() knows; else from the planet under them.
+// Planets made of plain layers have no climate: their land that isn't mountain goes by the template's name.
+function autoTerrain(onlyEmpty, kinds, ground) {
+  if (!cls || cls.length !== N) { const a = window.getRegions ? window.getRegions(W) : null; cls = a && a.length === N ? a : null; }
+  ground = ground || readGround();
+  const d = derive(), biome = (window.getBiome ? window.getBiome() : '') || '', cover = ground.cover;
   const R = rng((+$('pgSeed').value | 0) + 99);
   const landPick = () => {
     const pick = arr => arr[Math.floor(R() * arr.length)];
@@ -330,26 +360,33 @@ function autoTerrain(onlyEmpty, kinds) {
     if (/Arid/.test(biome)) return pick(['Desert', 'Plains', 'Hills', 'Desert']);
     if (/Jungle/.test(biome)) return pick(['Jungle', 'Jungle', 'Marsh', 'Forests']);
     if (/Barren|Rocky/.test(biome)) return pick(['Hills', 'Hills', 'Plains', 'Subterranean']);
-    if (/Volcanic/.test(biome)) return pick(['Hills', 'Mountain', 'Hills']);
+    if (/Volcanic/.test(biome)) return pick(['Hills', 'Hills', 'Plains']);
     if (/Frozen|Tundra/.test(biome)) return pick(['Plains', 'Hills', 'Forests']);
     if (/Gas/.test(biome)) return pick(['Plains']);
     return pick(['Plains', 'Forests', 'Forests', 'Hills', 'Marsh', 'Plains']);
   };
+  // each province's area by region, and its land's ground
+  const KEYS = ['trees', 'wet', 'grass', 'bare', 'snow', 'T'], sum = provinces.map(() => ({ hist: [0, 0, 0, 0, 0, 0, 0], tot: 0, land: 0, mtn: 0, trees: 0, wet: 0, grass: 0, bare: 0, snow: 0, T: 0 }));
+  for (let i = 0; i < N; i++) {
+    const s = sum[provAt(i)]; if (!s) continue;
+    const w = area[i], k = cls ? cls[i] : 0; s.hist[k] += w; s.tot += w;
+    if (isWater(k)) continue;
+    s.land += w; s.mtn += ground.mtn[i] * w;
+    if (cover) for (const q of KEYS) s[q] += cover[q][ground.at[i]] * w;
+  }
+  const lifeless = !!cover && !sum.some(s => s.trees + s.grass + s.wet > 0);
   for (const p of provinces) {
-    if (!p || (onlyEmpty && p.terrain)) continue;
-    let name = landPick();
-    if (cls) {
-      const hist = [0, 0, 0, 0, 0, 0, 0];
-      for (let i = 0; i < N; i += 3) if (provAt(i) === p.id) hist[cls[i]] += area[i];
-      const tot = hist.reduce((a, b) => a + b, 0) || 1;
-      const water = kinds ? kinds.wet[p.id] : (hist[2] + hist[3] + hist[5] + hist[6]) / tot;
-      if (hist[5] / tot > 0.5) name = TERRAINS.some(t => /DA_Terrain_Lava/.test(t)) ? 'Lava' : 'Ocean';
-      else if (water > 0.5) {
-        const small = kinds ? kinds.lake[p.id] : d.pArea[p.id] / (d.totalArea || 1) < 0.006 && ![...d.pAdj[p.id].keys()].some(q => { const pq = provinces[q]; return pq && /Ocean/.test(pq.terrain); });
-        name = small ? 'Lake' : hist[3] > hist[2] + hist[6] ? 'DeepOcean' : 'Ocean';
-      } else if (hist[1] / tot > 0.35) name = 'Mountain';
-      else if (hist[1] / tot > 0.15) name = 'Hills';
-    }
+    if (!p) continue;
+    const random = landPick(); if (onlyEmpty && p.terrain) continue;
+    const s = sum[p.id], hist = s.hist, tot = s.tot || 1, g = { lifeless };
+    for (const q of ['mtn', ...KEYS]) g[q] = s[q] / (s.land || 1);
+    const water = kinds ? kinds.wet[p.id] : (hist[2] + hist[3] + hist[5] + hist[6]) / tot;
+    let name;
+    if (hist[5] / tot > 0.5) name = TERRAINS.some(t => /DA_Terrain_Lava/.test(t)) ? 'Lava' : 'Ocean';
+    else if (water > 0.5) {
+      const small = kinds ? kinds.lake[p.id] : d.pArea[p.id] / (d.totalArea || 1) < 0.006 && ![...d.pAdj[p.id].keys()].some(q => { const pq = provinces[q]; return pq && /Ocean/.test(pq.terrain); });
+      name = small ? 'Lake' : hist[3] > hist[2] + hist[6] ? 'DeepOcean' : 'Ocean';
+    } else { name = cover || g.mtn > 0.25 ? landTerrain(g) : random; }
     p.terrain = terrainPath(name) || p.terrain;
   }
 }

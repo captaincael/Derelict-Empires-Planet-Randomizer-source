@@ -284,6 +284,8 @@ window.getAtmoColor = () => atmoCol.slice();
 window.getMapsInfo = () => ({hasEmissive: !!hasEm, hasClouds: !!hasCl});
 window.getOutDir = () => $('outDir').value; window.getName = () => $('name').value;
 window.getBiome = () => LAYERS.template();
+// the planet's ground (planet-gpu.js), where a Terrain layer shows one
+window.getGround = () => { const d = LAYERS.doc, l = d && d.layers.find(l => l.type === 'planetTerrain' && l.visible !== false); return l ? PLANET_GPU.ground(LAYERS.composer, d, l.params.planet) : null; };
 window.getRegions = W => { LAYERS.flush(); return LAYERS.regions(W, true); };   // with ice over water apart (6)
 let hasEm = 0, hasCl = 0, atmoCol = [0.45, 0.65, 1.0], air = 1;
 

@@ -1,5 +1,6 @@
 // Provinces on a generated planet, in the real app (Playwright, as test/planet.js): each province is land or water, the
-// number asked for holds, ice over the sea is sea, a new planet brings a new layout and an edited one is kept.
+// number asked for holds, ice over the sea is sea, terrain types are what is drawn there (mountains, forest, desert), a
+// new planet or climate brings a new layout or terrain, and an edited one is kept.
 //   node test/provinces.js [template] [seed] [folder for screenshots]
 "use strict";
 const path = require("path"), fs = require("fs"), os = require("os");
@@ -62,6 +63,31 @@ const check = (ok, what) => { if (!ok) { fails++; console.log("FAIL:", what); } 
     await page.evaluate(() => { document.getElementById("pgSeed").value = 5; return PROV._debug.generate(); });
     good(await measure(), "Generate");
     await shot("generated");
+    // terrain types against the maps: mountains from the regions, green and bare ground from the basecolor's own pixels
+    const types = () => page.evaluate(() => {
+      const L = window.LAYERS, c = L.composer, { W, H, county, counties, provinces } = PROV._debug.getState(); L.flush();
+      const r = L.regions(W, true), g = window.getGround(), px = c.thumb("base", W, H), S = {}; let both = 0, either = 0;
+      for (let i = 0; i < W * H; i++) { const a = Math.cos((0.5 - ((i / W | 0) + 0.5) / H) * Math.PI), p = counties[county[i]].prov;
+        if (r[i] > 1 && r[i] !== 4) continue;
+        const gi = Math.floor(((i / W | 0) + 0.5) / H * g.H) * g.W + Math.floor((i % W + 0.5) / W * g.W), m = r[i] === 1;
+        if (r[i] < 2) { if (m && g.mtn[gi] > 0.5) both += a; if (m || g.mtn[gi] > 0.5) either += a; }
+        const s = S[p] = S[p] || { a: 0, m: 0, green: 0 }; s.a += a; if (m || g.mtn[gi] > 0.5) s.m += a; s.green += (px[i * 4 + 1] - px[i * 4]) * a; }
+      return { align: both / either, provs: provinces.filter((p) => p && S[p.id] && !/Ocean|Lake|Lava/.test(p.terrain)).map((p) => ({ t: p.terrain.split("DA_Terrain_").pop(), m: S[p.id].m / S[p.id].a, green: S[p.id].green / S[p.id].a })) }; });
+    const ty = await types(), kinds = {}; ty.provs.forEach((p) => { kinds[p.t] = (kinds[p.t] || 0) + 1; });
+    console.log("    land:", JSON.stringify(kinds), "ground against map", ty.align.toFixed(3));
+    check(ty.align > 0.75, `the ground read for provinces lies where the map draws it (${(ty.align * 100).toFixed(0)}% overlap)`);
+    check(ty.provs.every((p) => p.t === "Mountain" ? p.m > 0.33 : p.t === "Hills" ? p.m > 0.23 && p.m < 0.37 : p.m < 0.27), "Mountain provinces are on mountains, Hills on some, the rest on few");
+    const mean = (re) => { const v = ty.provs.filter((p) => re.test(p.t)); return v.length ? v.reduce((s, p) => s + p.green, 0) / v.length : null; }, gF = mean(/Forest|Jungle/), gD = mean(/Desert/), gO = mean(/Plains|Desert/);
+    if (gF !== null && gO !== null) check(gF > gO, `forest provinces are drawn greener than open ones (${gF.toFixed(1)} against ${gO.toFixed(1)})`);
+    if (gD !== null) check(gD < 0, `desert provinces are drawn brown (${gD.toFixed(1)})`);
+    // a drier climate on the same coastline: the terrain types follow, the borders stay
+    const state = () => page.evaluate(() => { const S = PROV._debug.getState(); let h = 0; for (const v of S.county) h = (h * 31 + v) | 0; return { h, desert: S.provinces.filter((p) => p && /Desert/.test(p.terrain)).length, t: S.provinces.map((p) => p && p.terrain).join() }; });
+    const c0 = await state();
+    await page.evaluate(() => { const L = window.LAYERS, P = Object.values(L.doc.planets)[0]; L._debug.beforeChange(""); P.moisture = 0.25; P.tempOffset = (P.tempOffset || 0) + 12; P.seaIce = P.polarIce = false; L._debug.requestCompose(0); });
+    await page.waitForFunction((t) => PROV._debug.getState().provinces.map((p) => p && p.terrain).join() !== t, c0.t, { timeout: 20000 }).catch(() => {});
+    await settled();
+    const c1 = await state();
+    check(c1.desert > c0.desert || (c0.desert > 5 && c1.desert >= c0.desert), `a hot dry climate turns provinces to desert (${c0.desert} -> ${c1.desert})`);
     // an edit is kept when the planet changes
     const sum = () => page.evaluate(() => PROV._debug.getState().counties.map((c) => c ? c.prov : -1).join());
     await page.evaluate(() => { const p = PROV._debug.getState().provinces.filter(Boolean); PROV._debug.mergeProvinceInto(p[1].id, p[0].id); });
