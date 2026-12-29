@@ -313,7 +313,7 @@ uniform vec3 uSeedOff;
 uniform vec3 uIceCol; uniform float uPolarIce, uIceLine, uSeaIce, uSeaIceT, uIceRough, uIceEdge;
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   float h = a.a, rg = b.a;
-  bool wet = abs( rg - 2.0 ) < 0.5 || abs( rg - 3.0 ) < 0.5;
+  bool wet = abs( rg - 2.0 ) < 0.5 || abs( rg - 3.0 ) < 0.5 || abs( rg - 6.0 ) < 0.5;
   vec4 cl = texture( uClim, uv );
   float T = wet ? cl.r : tempAt( uv, h ), tr = cl.b;
   float n = fbm( P * 7.0 + uSeedOff * 0.3, 6, 2.0, 0.55 ) * uIceEdge * 8.0;

@@ -9,7 +9,7 @@ const PV = window.PROV = { active: false, overlayCanvas: document.createElement(
 // ---------------- state ----------------
 let W = 512, H = 256, N = W * H;
 let vec = null, area = null;         // per-pixel unit vector (x,y,z) and area weight cos(lat)
-let cls = null;                       // planet classification (0 land,1 mtn,2 water,3 deep,4 ice) or null
+let cls = null;                       // planet classification (0 land, 1 mtn, 2 water, 3 deep, 4 ice, 5 lava, 6 ice over water) or null
 let county = null;                    // Int32Array county id per pixel
 let counties = [];                    // id -> {id, prov, seed:[x,y,z]} | null
 let provinces = [];                   // id -> {id, name, terrain, color:[r,g,b], deposits, state} | null
@@ -17,6 +17,7 @@ let loadedBuildings = [];             // placedBuildings from a loaded colony (f
 let loadedPath = '';
 let TERRAINS = [];
 let derived = null;                   // cached adjacency / centroids / areas
+let genMask = null;                   // the land/sea the layout was generated on; null once it is edited or loaded
 let undoStack = [], redoStack = [];
 let selProv = -1, selCounty = -1, hoverProv = -1, hoverCounty = -1;
 let tool = 'select', targetMode = 'province', brushSize = 8, protect = true;
@@ -63,10 +64,10 @@ function nb4(i, x, y) {
 function snapshot() { return { county: county.slice(), counties: JSON.stringify(counties), provinces: JSON.stringify(provinces), W, H }; }
 function restore(s) {
   if (s.W !== W || s.H !== H) setField(s.W, s.H);
-  county = s.county.slice(); counties = JSON.parse(s.counties); provinces = JSON.parse(s.provinces);
+  genMask = null; county = s.county.slice(); counties = JSON.parse(s.counties); provinces = JSON.parse(s.provinces);
   changed();
 }
-function push() { undoStack.push(snapshot()); if (undoStack.length > 60) undoStack.shift(); redoStack = []; }
+function push() { genMask = null; undoStack.push(snapshot()); if (undoStack.length > 60) undoStack.shift(); redoStack = []; }
 function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()); status('Undo'); }
 function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); status('Redo'); }
 
@@ -137,108 +138,151 @@ async function fetchMask() {
     return a && a.length === N ? a : null;
   } catch (e) { return null; }
 }
-const isWater = c => c === 2 || c === 3 || c === 5;
+const isWater = c => c === 2 || c === 3 || c === 5 || c === 6;
 
-function assignNearest(seeds, seedCls, useCls, onlyPixels) {
-  const S = seeds.length / 3;
-  const loop = i => {
-    const px = vec[i * 3], py = vec[i * 3 + 1], pz = vec[i * 3 + 2];
-    const pc = useCls ? (isWater(cls[i]) ? 1 : 0) : 0;
-    let best = -1, bd = -2;
-    for (let s = 0; s < S; s++) {
-      if (useCls && seedCls[s] !== pc) continue;
-      const d = px * seeds[s * 3] + py * seeds[s * 3 + 1] + pz * seeds[s * 3 + 2];
-      if (d > bd) { bd = d; best = s; }
+const waterMask = m => { const w = new Uint8Array(N); for (let i = 0; i < N; i++) w[i] = isWater(m[i]) ? 1 : 0; return w; };
+
+// The bodies the provinces fill: connected land or water, as {of: body per pixel, water: [0|1], area: [share of the
+// surface], n}. A lake or island smaller than minShare can't hold a province, so it joins what surrounds it, smallest
+// first; past maxBodies the next smallest go too, so the number of provinces holds.
+function bodies(water, minShare, maxBodies) {
+  const of = new Int32Array(N).fill(-1), ar = [], wet = [], nbs = [];
+  let tot = 0;
+  for (let s = 0; s < N; s++) {
+    if (of[s] >= 0) continue;
+    const id = ar.length, list = [s]; of[s] = id; let a = 0;
+    for (let k = 0; k < list.length; k++) {
+      const i = list[k]; a += area[i];
+      for (const j of nb4(i, i % W, (i / W) | 0)) if (of[j] < 0 && water[j] === water[s]) { of[j] = id; list.push(j); }
     }
-    if (best < 0) { // no seed of this class: fall back to any
-      for (let s = 0; s < S; s++) { const d = px * seeds[s * 3] + py * seeds[s * 3 + 1] + pz * seeds[s * 3 + 2]; if (d > bd) { bd = d; best = s; } }
+    ar.push(a); wet.push(water[s]); nbs.push(new Set()); tot += a;
+  }
+  for (let i = 0; i < N; i++) for (const j of nb4(i, i % W, (i / W) | 0)) if (of[j] !== of[i]) { nbs[of[i]].add(of[j]); nbs[of[j]].add(of[i]); }
+  const into = ar.map((_, k) => k), live = new Set(into);
+  while (live.size > 1) {
+    let s = -1; for (const k of live) if (s < 0 || ar[k] < ar[s]) s = k;
+    if (ar[s] / tot >= minShare && live.size <= maxBodies) break;
+    // everything around it is of the other kind: it and all its neighbours become one body
+    const around = [...nbs[s]]; let t = around[0]; for (const k of around) if (ar[k] > ar[t]) t = k;
+    for (const k of [s, ...around]) {
+      if (k === t) continue;
+      ar[t] += ar[k]; into[k] = t; live.delete(k);
+      for (const q of nbs[k]) { nbs[q].delete(k); if (q !== t) { nbs[q].add(t); nbs[t].add(q); } }
     }
-    return best;
-  };
-  const out = new Int32Array(N);
-  if (onlyPixels) { for (const i of onlyPixels) out[i] = loop(i); }
-  else for (let i = 0; i < N; i++) out[i] = loop(i);
+    nbs[t].delete(t);
+  }
+  const root = k => { while (into[k] !== k) k = into[k]; return k; };
+  const ids = [...live], num = new Map(ids.map((k, n) => [k, n]));
+  for (let i = 0; i < N; i++) of[i] = num.get(root(of[i]));
+  return { of, water: ids.map(k => wet[k]), area: ids.map(k => ar[k] / tot), n: ids.length };
+}
+// n shared out by weight, at least min[k] each
+function share(n, weights, min) {
+  const out = min.slice(); let left = n - out.reduce((a, b) => a + b, 0);
+  while (left-- > 0) { let b = 0; for (let k = 1; k < out.length; k++) if (weights[k] / out[k] > weights[b] / out[b]) b = k; out[b]++; }
   return out;
 }
 
-async function generate() {
-  const nC = +$('pgCounties').value | 0, nP = +$('pgProvinces').value | 0;
+// each pixel's nearest seed in its own body
+function assignNearest(seeds, seedBody, B) {
+  const byBody = Array.from({ length: B.n }, () => []);
+  seedBody.forEach((b, s) => byBody[b].push(s));
+  const out = new Int32Array(N);
+  for (let i = 0; i < N; i++) {
+    const px = vec[i * 3], py = vec[i * 3 + 1], pz = vec[i * 3 + 2];
+    let best = -1, bd = -2;
+    for (const s of byBody[B.of[i]]) {
+      const d = px * seeds[s * 3] + py * seeds[s * 3 + 1] + pz * seeds[s * 3 + 2];
+      if (d > bd) { bd = d; best = s; }
+    }
+    out[i] = best;
+  }
+  return out;
+}
+
+let generating = null;
+function generate() { return generating || (generating = doGenerate().finally(() => { generating = null; })); }
+async function doGenerate() {
+  const nP = Math.max(1, +$('pgProvinces').value | 0);
   const seed = +$('pgSeed').value | 0, lloyd = +$('pgLloyd').value | 0, aware = $('pgAware').checked;
+  const minShare = Math.max(0, +$('pgMinBody').value || 0) / 100;
   const fw = +$('pgSize').value;
   push();
   status('Generating…');
   await new Promise(r => setTimeout(r, 10));
   if (fw !== W) setField(fw, fw / 2);
   cls = aware ? await fetchMask() : null;
-  const useCls = !!cls;
-  const R = rng(seed);
-  // seed allocation per class by area
-  let waterA = 0, totA = 0;
-  if (useCls) for (let i = 0; i < N; i++) { totA += area[i]; if (isWater(cls[i])) waterA += area[i]; }
-  const fracW = useCls ? waterA / totA : 0;
-  let nW = useCls ? Math.round(nC * fracW) : 0;
-  if (useCls && fracW > 0.003 && nW < 1) nW = 1;
-  if (useCls && fracW < 0.997 && nW > nC - 1) nW = nC - 1;
-  const seeds = new Float64Array(nC * 3), seedCls = new Uint8Array(nC);
-  for (let s = 0; s < nC; s++) {
-    const want = s < nW ? 1 : 0;
-    for (let tries = 0; tries < 5000; tries++) {
-      const z = R() * 2 - 1, t = R() * 2 * Math.PI, r = Math.sqrt(1 - z * z);
-      const x = r * Math.cos(t), y = z, zz = r * Math.sin(t);
-      const [u, v] = vecToUV(x, y, zz);
-      const i = Math.min(H - 1, v * H | 0) * W + Math.min(W - 1, u * W | 0);
-      if (!useCls || (isWater(cls[i]) ? 1 : 0) === want || tries === 4999) {
-        seeds[s * 3] = x; seeds[s * 3 + 1] = y; seeds[s * 3 + 2] = zz; seedCls[s] = useCls ? want : 0; break;
+  const R = rng(seed), mask = cls ? waterMask(cls) : new Uint8Array(N);
+  const B = bodies(mask, minShare, Math.max(2, Math.round(nP / 3)));
+  // provinces, then counties, by each body's area
+  const provsOf = share(nP, B.area, new Array(B.n).fill(1)), nC = Math.max(provsOf.reduce((a, b) => a + b, 0), +$('pgCounties').value | 0);
+  const countiesOf = share(nC, B.area, provsOf);
+  // county seeds: pixels of the body, by area
+  const seeds = new Float64Array(nC * 3), seedBody = [];
+  const cum = B.area.map(() => []), pix = B.area.map(() => []);
+  for (let i = 0; i < N; i++) { const b = B.of[i], c = cum[b]; pix[b].push(i); c.push((c.length ? c[c.length - 1] : 0) + area[i]); }
+  for (let b = 0; b < B.n; b++) {
+    const used = new Set(), c = cum[b];
+    for (let k = 0; k < countiesOf[b]; k++) {
+      let i = 0;
+      for (let tries = 0; tries < 50; tries++) {
+        const t = R() * c[c.length - 1]; let lo = 0, hi = c.length - 1;
+        while (lo < hi) { const m = (lo + hi) >> 1; if (c[m] < t) lo = m + 1; else hi = m; }
+        i = pix[b][lo]; if (!used.has(i)) break;
       }
+      used.add(i);
+      for (let j = 0; j < 3; j++) seeds[seedBody.length * 3 + j] = vec[i * 3 + j];
+      seedBody.push(b);
     }
   }
-  let asg = assignNearest(seeds, seedCls, useCls);
+  let asg = assignNearest(seeds, seedBody, B);
   for (let it = 0; it < lloyd; it++) {
     const sum = new Float64Array(nC * 3);
     for (let i = 0; i < N; i++) { const s = asg[i], w = area[i]; sum[s * 3] += vec[i * 3] * w; sum[s * 3 + 1] += vec[i * 3 + 1] * w; sum[s * 3 + 2] += vec[i * 3 + 2] * w; }
     for (let s = 0; s < nC; s++) { const l = Math.hypot(sum[s * 3], sum[s * 3 + 1], sum[s * 3 + 2]); if (l > 0) { seeds[s * 3] = sum[s * 3] / l; seeds[s * 3 + 1] = sum[s * 3 + 1] / l; seeds[s * 3 + 2] = sum[s * 3 + 2] / l; } }
-    asg = assignNearest(seeds, seedCls, useCls);
+    asg = assignNearest(seeds, seedBody, B);
   }
   counties = []; provinces = [];
-  for (let s = 0; s < nC; s++) { const c = newCounty(-1, [seeds[s * 3], seeds[s * 3 + 1], seeds[s * 3 + 2]]); counties[c].cls = seedCls[s]; }
+  for (let s = 0; s < nC; s++) { const c = newCounty(-1, [seeds[s * 3], seeds[s * 3 + 1], seeds[s * 3 + 2]]); counties[c].body = seedBody[s]; }
   county = asg;
   derived = null;
-  for (let k = 0; k < 6 && fixCountyFragments() > 0; k++);
+  for (let k = 0; k < 20 && fixCountyFragments(B.of) > 0; k++);
   dropEmptyCounties();
-  derived = null;
-  clusterProvinces(nP, R, useCls);
-  fixProvinceFragments();
+  clusterProvinces(provsOf, R);
   dropEmpty();
-  autoTerrain();
+  const wetProv = provinces.map(() => 0), lake = provinces.map(() => 0);
+  for (const c of counties) if (c) { wetProv[c.prov] = B.water[c.body]; lake[c.prov] = B.water[c.body] && B.area[c.body] < 0.01 ? 1 : 0; delete c.body; }
+  autoTerrain(false, cls ? { wet: wetProv, lake } : null);
   selProv = -1; selCounty = -1;
+  genMask = mask;
   changed();
-  status(`Generated ${liveCounties()} counties → ${liveProvinces()} provinces`);
+  const live = provinces.filter(Boolean), nW = live.filter(p => wetProv[p.id]).length;
+  status(`Generated ${liveCounties()} counties → ${live.length} provinces` + (cls ? ` (${live.length - nW} land, ${nW} water)` : ''));
 }
 
-function clusterProvinces(nP, R, useCls) {
+// The planet changed: a layout nobody has edited follows its new coastline; an edited or loaded one is kept.
+async function followPlanet() {
+  if (!PV.active || generating || !genMask || !$('pgAware').checked) return;
+  const m = await fetchMask(); if (!m || !genMask || genMask.length !== N) return;
+  const w = waterMask(m); let diff = 0, tot = 0;
+  for (let i = 0; i < N; i++) { tot += area[i]; if (w[i] !== genMask[i]) diff += area[i]; }
+  if (diff / tot > 0.002) await generate();
+}
+
+// provsOf: how many provinces each body gets. They grow over the body's counties, evenly by area.
+function clusterProvinces(provsOf, R) {
   const d = derive();
-  const live = counties.filter(c => c && d.cPix[c.id] > 0).map(c => c.id);
-  const ccls = c => useCls ? (counties[c].cls || 0) : 0;
-  // connected components within a class
-  const comp = new Map(); const comps = [];
-  for (const c of live) {
-    if (comp.has(c)) continue;
-    const list = [c]; comp.set(c, comps.length);
-    for (let k = 0; k < list.length; k++) {
-      const m = d.adj.get(list[k]); if (!m) continue;
-      for (const nb of m.keys()) if (!comp.has(nb) && counties[nb] && ccls(nb) === ccls(c)) { comp.set(nb, comps.length); list.push(nb); }
-    }
-    comps.push(list);
-  }
+  const lists = provsOf.map(() => []);
+  for (const c of counties) if (c && d.cPix[c.id] > 0) lists[c.body].push(c.id);
   const cent = c => [d.cCent[c * 3], d.cCent[c * 3 + 1], d.cCent[c * 3 + 2]];
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  for (const list of comps) {
-    const k = Math.max(1, Math.round(nP * list.length / live.length));
+  lists.forEach((list, body) => {
+    if (!list.length) return;
     // farthest-point seeds
     const seedsC = [list[Math.floor(R() * list.length)]];
-    while (seedsC.length < Math.min(k, list.length)) {
+    while (seedsC.length < Math.min(provsOf[body], list.length)) {
       let best = -1, bd = 3;
-      for (const c of list) { let m = -2; for (const s of seedsC) m = Math.max(m, dot(cent(c), cent(s))); if (m < bd) { bd = m; best = c; } }
+      for (const c of list) { if (seedsC.includes(c)) continue; let m = -2; for (const s of seedsC) m = Math.max(m, dot(cent(c), cent(s))); if (m < bd) { bd = m; best = c; } }
       seedsC.push(best);
     }
     const pids = seedsC.map(s => { const p = newProv(); counties[s].prov = p; return p; });
@@ -260,19 +304,8 @@ function clusterProvinces(nP, R, useCls) {
       counties[pick].prov = bestP; pa.set(bestP, pa.get(bestP) + d.cArea[pick]); remaining--;
     }
     for (const c of list) if (counties[c].prov < 0) counties[c].prov = pids[0];
-  }
+  });
   derived = null;
-  // too many provinces (lots of islands): fold the smallest single-county provinces into neighbours
-  let guard = 0;
-  while (liveProvinces() > Math.round(nP * 1.12) && guard++ < 500) {
-    const dd = derive();
-    let worst = -1, wa = Infinity;
-    for (let p = 0; p < provinces.length; p++) if (provinces[p] && dd.pCounties[p].length && dd.pArea[p] < wa && dd.pAdj[p].size) { wa = dd.pArea[p]; worst = p; }
-    if (worst < 0) break;
-    let tgt = -1, tb = -1; for (const [q, n] of dd.pAdj[worst]) if (n > tb) { tb = n; tgt = q; }
-    for (const c of dd.pCounties[worst]) counties[c].prov = tgt;
-    provinces[worst] = null; derived = null;
-  }
 }
 
 const liveCounties = () => { const d = derive(); return counties.filter(c => c && d.cPix[c.id] > 0).length; };
@@ -287,7 +320,8 @@ function dropEmpty() {
 
 // ---------------- terrain ----------------
 function terrainPath(name) { return TERRAINS.find(t => t.endsWith('DA_Terrain_' + name)) || ''; }
-function autoTerrain(onlyEmpty) {
+// kinds: which provinces are water, and which of those lakes, when generate() knows; else from the planet under them
+function autoTerrain(onlyEmpty, kinds) {
   const d = derive(), biome = (window.getBiome ? window.getBiome() : '') || '';
   const R = rng((+$('pgSeed').value | 0) + 99);
   const landPick = () => {
@@ -305,14 +339,14 @@ function autoTerrain(onlyEmpty) {
     if (!p || (onlyEmpty && p.terrain)) continue;
     let name = landPick();
     if (cls) {
-      const hist = [0, 0, 0, 0, 0, 0];
+      const hist = [0, 0, 0, 0, 0, 0, 0];
       for (let i = 0; i < N; i += 3) if (provAt(i) === p.id) hist[cls[i]] += area[i];
       const tot = hist.reduce((a, b) => a + b, 0) || 1;
-      const water = (hist[2] + hist[3] + hist[5]) / tot;
+      const water = kinds ? kinds.wet[p.id] : (hist[2] + hist[3] + hist[5] + hist[6]) / tot;
       if (hist[5] / tot > 0.5) name = TERRAINS.some(t => /DA_Terrain_Lava/.test(t)) ? 'Lava' : 'Ocean';
       else if (water > 0.5) {
-        const small = d.pArea[p.id] / (d.totalArea || 1) < 0.006 && ![...d.pAdj[p.id].keys()].some(q => { const pq = provinces[q]; return pq && /Ocean/.test(pq.terrain); });
-        name = hist[3] > hist[2] ? 'DeepOcean' : (small ? 'Lake' : 'Ocean');
+        const small = kinds ? kinds.lake[p.id] : d.pArea[p.id] / (d.totalArea || 1) < 0.006 && ![...d.pAdj[p.id].keys()].some(q => { const pq = provinces[q]; return pq && /Ocean/.test(pq.terrain); });
+        name = small ? 'Lake' : hist[3] > hist[2] + hist[6] ? 'DeepOcean' : 'Ocean';
       } else if (hist[1] / tot > 0.35) name = 'Mountain';
       else if (hist[1] / tot > 0.15) name = 'Hills';
     }
@@ -321,7 +355,8 @@ function autoTerrain(onlyEmpty) {
 }
 
 // ---------------- editing operations ----------------
-function fixCountyFragments() {
+// within: a body per pixel (generate): stray pieces stay on their side of the coast
+function fixCountyFragments(within) {
   // 1) fill unassigned pixels from nearest assigned neighbour (multi-source BFS)
   let q = [];
   for (let i = 0; i < N; i++) if (county[i] >= 0) { const x = i % W, y = (i / W) | 0; const nb = nb4(i, x, y); if (nb.some(j => j >= 0 && county[j] < 0)) q.push(i); }
@@ -347,7 +382,7 @@ function fixCountyFragments() {
   for (const cp of comps) {
     if (largest.get(cp.c) === cp) continue;
     const votes = new Map();
-    for (const i of cp.list) { const x = i % W, y = (i / W) | 0; for (const j of nb4(i, x, y)) if (j >= 0 && county[j] !== cp.c && county[j] >= 0) votes.set(county[j], (votes.get(county[j]) || 0) + 1); }
+    for (const i of cp.list) { const x = i % W, y = (i / W) | 0; for (const j of nb4(i, x, y)) if (j >= 0 && county[j] !== cp.c && county[j] >= 0 && (!within || within[j] === within[i])) votes.set(county[j], (votes.get(county[j]) || 0) + 1); }
     let best = -1, bv = 0; for (const [k, v] of votes) if (v > bv) { bv = v; best = k; }
     if (best >= 0) { for (const i of cp.list) county[i] = best; moved += cp.list.length; }
   }
@@ -548,7 +583,7 @@ function validate() {
   }
   const noTerr = provinces.filter(p => p && d.pCounties[p.id].length && !p.terrain);
   if (noTerr.length) issues.push({ lvl: 'warn', msg: `${noTerr.length} provinces have no terrain type`, fix: 'terrain', sel: { prov: noTerr[0].id } });
-  const tiny = provinces.filter(p => p && d.pCounties[p.id].length && d.pArea[p.id] / (d.totalArea || 1) < 0.002);
+  const tiny = provinces.filter(p => p && d.pCounties[p.id].length && d.pArea[p.id] / (d.totalArea || 1) < Math.min(0.002, (+$('pgMinBody').value || 0) / 100));
   if (tiny.length) issues.push({ lvl: 'warn', msg: `${tiny.length} very small provinces`, sel: { prov: tiny[0].id } });
   if (loadedBuildings.length) {
     const ex = buildExport(true), map = ex.provMap;
@@ -873,6 +908,7 @@ function buildUI() {
     <div class="row" style="grid-template-columns:96px 1fr"><label>Provinces</label><input type="number" id="pgProvinces" value="35" min="1" max="500"></div>
     <div class="row" style="grid-template-columns:96px 1fr"><label>Seed</label><div class="seedrow"><input type="number" id="pgSeed"><button id="pgNewSeed">⟳</button></div></div>
     <div class="row" style="grid-template-columns:96px 1fr"><label>Relax passes</label><input type="number" id="pgLloyd" value="2" min="0" max="10"></div>
+    <div class="row" style="grid-template-columns:96px 1fr" title="Lakes and islands smaller than this share of the planet's surface join the province around them"><label>Min lake/isle %</label><input type="number" id="pgMinBody" value="0.1" min="0" max="5" step="0.05"></div>
     <label class="chk"><input type="checkbox" id="pgAware" checked> Follow coastlines (land/sea provinces separate)</label>
     <div class="btns full"><button class="primary big" id="pgGo">Generate</button></div>
   </section>
@@ -960,7 +996,7 @@ function buildUI() {
   $('pView2d').onclick = () => setView('2d');
   $('pView3d').onclick = () => setView('3d');
   $('pFit').onclick = () => { fit(); draw2D(); };
-  $('pSelName').oninput = e => { if (provinces[selProv]) { provinces[selProv].name = e.target.value; draw2D(); } };
+  $('pSelName').oninput = e => { if (provinces[selProv]) { genMask = null; provinces[selProv].name = e.target.value; draw2D(); } };
   $('pSelName').onchange = () => refreshPanels();
   $('pSelTerrain').onchange = e => { if (provinces[selProv]) { push(); provinces[selProv].terrain = e.target.value; refreshPanels(); } };
   $('pFiles').onchange = e => { if (e.target.value) $('pPath').value = e.target.value; };
@@ -1039,10 +1075,10 @@ PV.init = async function () {
 };
 PV.setActive = function (on) {
   PV.active = on;
-  if (on) { if (!fitDone) setTimeout(() => { fit(); draw2D(); }, 0); if (!liveCountiesSafe()) generate(); else { renderOverlay(); refreshPanels(); } }
+  if (on) { if (!fitDone) setTimeout(() => { fit(); draw2D(); }, 0); if (!liveCountiesSafe()) generate(); else { renderOverlay(); refreshPanels(); followPlanet(); } }
 };
 function liveCountiesSafe() { try { return county && liveCounties(); } catch (e) { return 0; } }
-PV.planetChanged = () => { cls = null; draw2D(); };
+PV.planetChanged = () => { cls = null; draw2D(); followPlanet(); };
 // test hooks
-PV._debug = { generate, validate, buildExport, loadFromColony, getState: () => ({ W, H, counties, provinces, county }), setTool, paintAt, beginStroke, endStroke, selectProv: p => { selProv = p; }, splitCounty, mergeProvinceInto, fixProvinceFragments };
+PV._debug = { generate, validate, buildExport, loadFromColony, getState: () => ({ W, H, counties, provinces, county }), setTool, paintAt, beginStroke, endStroke, selectProv: p => { selProv = p; }, splitCounty, mergeProvinceInto, fixProvinceFragments, bodies, idle: () => generating };
 })();

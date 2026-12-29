@@ -284,7 +284,7 @@ window.getAtmoColor = () => atmoCol.slice();
 window.getMapsInfo = () => ({hasEmissive: !!hasEm, hasClouds: !!hasCl});
 window.getOutDir = () => $('outDir').value; window.getName = () => $('name').value;
 window.getBiome = () => LAYERS.template();
-window.getRegions = W => LAYERS.regions(W);
+window.getRegions = W => { LAYERS.flush(); return LAYERS.regions(W, true); };   // with ice over water apart (6)
 let hasEm = 0, hasCl = 0, atmoCol = [0.45, 0.65, 1.0], air = 1;
 
 // after the composite settles (layers-ui.js analyse)

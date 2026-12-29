@@ -168,8 +168,8 @@ const check = (ok, what) => { if (!ok) throw new Error(what); console.log("ok:",
     check(magenta([tga.rgba[o], tga.rgba[o + 1], tga.rgba[o + 2]]), "the exported basecolor has the paint where the preview does");
 
     // Provinces: land and sea from the layers' regions
-    const reg = await page.evaluate(() => { const r = window.getRegions(256); const h = [0, 0, 0, 0, 0, 0]; r.forEach(v => h[v]++); return h; });
-    check(reg[0] > 1000 && reg[2] + reg[3] > 1000 && reg[4] > 100, "regions: land, water and ice " + reg);
+    const reg = await page.evaluate(() => { const r = window.getRegions(256); const h = [0, 0, 0, 0, 0, 0, 0]; r.forEach(v => h[v]++); return h; });
+    check(reg[0] > 1000 && reg[2] + reg[3] > 1000 && reg[4] + reg[6] > 100, "regions: land, water and ice " + reg);
     await page.click("#tabProv");
     await page.waitForTimeout(2500);
     await shot("07-provinces");

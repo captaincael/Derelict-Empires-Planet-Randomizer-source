@@ -5,7 +5,7 @@
 // The accumulation is three half-float targets:
 //   A: colour (sRGB-encoded, as an image editor blends) + height
 //   D: the clouds' colour (linear) x their amount; the amount alone (its largest channel) is also in B.b
-//   B: roughness, metallic, clouds, region (provinces: 0 land, 1 mountain, 2 water, 3 deep water, 4 ice, 5 lava)
+//   B: roughness, metallic, clouds, region (provinces: 0 land, 1 mountain, 2 water, 3 deep water, 4 ice, 5 lava, 6 ice over water)
 //   C: emissive (sRGB-encoded) + unused
 // Each layer is one pass (blur filters three) that reads what's below and writes the result. A layer with children
 // (layer.parent = its id) is first drawn alone, at full strength and without its masks, into a set of its own with its
@@ -198,6 +198,7 @@ void main() {
   if( uCloudIn > 0.5 && uIso < 0.5 && uChan.x > 0.5 ) cd = cloudStore( clamp( col, 0.0, 1.0 ) );   // how bright it is: how much cloud
   if( uChanCl > 0.5 ) { float t = k.cl * mk; cd = mix( cd, gCloud.x < 0.0 ? vec3( m.cl ) : gCloud, t ); }
   float rgn = uRegion < -1.5 ? gRegion : uRegion;
+  if( abs( rgn - 4.0 ) < 0.5 && ( abs( rg - 2.0 ) < 0.5 || abs( rg - 3.0 ) < 0.5 || abs( rg - 6.0 ) < 0.5 ) ) rgn = 6.0;   // ice over water is still sea to Provinces
   if( rgn >= 0.0 && ( uIso > 0.5 ? kmax : max( max( k.col, k.h ), max( k.rm, k.em ) ) * mk ) > 0.5 ) rg = rgn;
   float al = uIso > 0.5 ? kmax : gAlpha < 0.0 ? c.a : mix( c.a, gAlpha, clamp( mk, 0.0, 1.0 ) );
   oA = vec4( clamp( col, 0.0, 1.0 ), h ); oB = vec4( clamp( ro, 0.0, 1.0 ), clamp( me, 0.0, 1.0 ), clamp( max3( cd ), 0.0, 1.0 ), rg ); oD = vec4( clamp( cd, 0.0, 1.0 ), 1.0 ); oC = vec4( max( em, 0.0 ), al );
@@ -804,7 +805,8 @@ class Composer {
     const px = this.readRGBA(t, 0, 0, w, h); this.free(t);
     return px;
   }
-  regions(w, h) {
+  // seaIce: ice over water comes as 6 (Provinces); without it, as ice (4)
+  regions(w, h, seaIce = false) {
     const t = this.tex(w, h, 'rgba8', null);
     this.use(this.prog('region', REGION_FS));
     const g = this.gl; this.sampler('sB', this.acc[1]);
@@ -813,7 +815,7 @@ class Composer {
     this.scratch(); g.bindTexture(g.TEXTURE_2D, this.acc[1]); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR); g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
     const px = this.readRGBA(t, 0, 0, w, h); this.free(t);
     const cls = new Uint8Array(w * h);
-    for (let i = 0; i < w * h; i++) cls[i] = Math.min(5, px[i * 4]);
+    for (let i = 0; i < w * h; i++) { const r = Math.min(6, px[i * 4]); cls[i] = r === 6 && !seaIce ? 4 : r; }
     return cls;
   }
 

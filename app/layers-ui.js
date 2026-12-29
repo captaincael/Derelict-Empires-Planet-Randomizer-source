@@ -1053,7 +1053,7 @@ window.LAYERS = {
   get doc() { return doc; },
   setPreviewSize(w) { if (!comp) return; comp.setDocSize(w, w / 2); requestCompose(0); },
   init() { buildPanel(); return newFromTemplate('Terrain', 1234); },
-  flush, finals: () => comp && comp.finals, regions: w => (comp && comp.acc ? comp.regions(w, w / 2) : null),
+  flush, finals: () => comp && comp.finals, regions: (w, seaIce) => (comp && comp.acc ? comp.regions(w, w / 2, seaIce) : null),
   template: () => (doc && doc.template) || '', autoName: () => autoName(), TEMPLATES: TEMPLATE_NAMES,
   newFromTemplate, newSeeds, randomTemplate, payload, stage, openPath, openFolder, openLegacy, openDialog, saveDialog,
   pointerDown, pointerMove, pointerUp, isBrushTool, get brush() { return brush; }, get painting() { return !!stroke; }, keydown, setTool,

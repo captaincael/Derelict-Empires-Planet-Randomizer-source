@@ -298,7 +298,7 @@ float lineOf( float d, float px, float wd ) { return 1.0 - smoothstep( wd, wd + 
 void layerMat( vec2 uv, vec3 P, vec4 a, vec4 b, vec4 c, inout Mat m, inout Cov k ) {
   float h = a.a, e = elevOfH( h ), aa = max( fwidth( h ) * 0.75, 1e-6 );
   float land = uFluid > 0.5 ? smoothstep( uFluidH - aa, uFluidH + aa, h ) : 1.0;
-  if( abs( b.a - 4.0 ) < 0.5 ) land = 0.0;   // ice
+  if( abs( b.a - 4.0 ) < 0.5 || abs( b.a - 6.0 ) < 0.5 ) land = 0.0;   // ice, on land or water
   // rivers and lakes (the Ocean's own): the city stops at the bank
   float aaE = max( fwidth( e ) * 0.75, 1e-6 ), px = max( length( dFdx( P ) ), length( dFdy( P ) ) );
   if( uRivOn > 0.5 && land > 0.0 ) { float lv; land *= 1.0 - max( riverWater( P, px ), lakeWater( P, e, aaE, lv ) ); }
