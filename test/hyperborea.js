@@ -65,7 +65,9 @@ function parseMat(text) {
     // info
     const info = await api.call("/api/hb/info");
     assert.ok(info.ok && info.types.length >= 10 && info.themes.length >= 1);
-    assert.ok(info.types.some((t) => t.name === "Terrain" && t.material === "ue/Material/Planet_Material/Terrain/Terrain.hbmat"));
+    assert.deepStrictEqual([...info.types, ...info.themes].filter((t) => t.error).map((t) => t.rel + ": " + t.error), [], "every type and theme is read");
+    const terrain = info.types.find((t) => t.file === "Terrain_Type.hbdata");
+    assert.ok(terrain && terrain.name === "Terrain" && terrain.material === /"Material": "([^"]*)"/.exec(realBefore)[1]);
     ok(`info: ${info.types.length} types, ${info.themes.length} themes, ${info.materials.length} planet materials`);
     const pinfo = await api.call("/api/prov/info");
     assert.ok(pinfo.terrains.includes("/Game/Colony_Management/Terrain/DA_Terrain_Forests.DA_Terrain_Forests"));
@@ -169,6 +171,25 @@ function parseMat(text) {
     assert.ok(th2.data.startsWith("data:image/png;base64,"));
     assert.ok(info2.types.find((t) => t.rel === r1.type.rel).generated);
     ok("library: generated planets, which types use them, thumbnails");
+
+    // 6) files the editor saved, with its asset IDs in comments after the JSON: read, and the comments kept when written
+    const ids = '\n# ---- Asset IDs (moved or renamed assets are found again by these; written by Hyperborea) ----\n# asset 6d0dcf3b8ae4ea09 "data/Some {Folder}/A.hbdata"\n';
+    const withIds = (rel, nl) => { const f = path.join(A, rel), t = (fs.readFileSync(f, "utf8").split("\n# ---- Asset IDs")[0].trimEnd() + "\n" + ids).replace(/\r?\n/g, nl); fs.writeFileSync(f, t); return t; };
+    for (const nl of ["\n", "\r\n"]) {
+      const tail = ids.replace(/\n/g, nl), rel = `${hb.TYPES_DIR}/Water_Type.hbdata`, before = withIds(rel, nl), themeBefore = withIds(theme.rel, nl), read = (r) => fs.readFileSync(path.join(A, r), "utf8");
+      assert.ok(!(await api.call("/api/hb/info")).types.find((t) => t.rel === rel).error);
+      hb.setTypeMaterial(proj, rel, r3.material);
+      assert.strictEqual(hb.splitData(read(rel)).json.Material, r3.material);
+      assert.strictEqual(read(rel).replace(/"Material": "[^"]*"/, ""), before.replace(/"Material": "[^"]*"/, ""), "only Material changed");
+      const made = hb.createType(proj, { name: "From Water", template: rel, material: r3.material, hazard: 7, overwrite: true });
+      assert.strictEqual(hb.splitData(read(made.rel)).json.BaseHazard, 7); assert.ok(read(made.rel).endsWith(tail));
+      hb.setThemeWeights(proj, made.rel, [{ theme: theme.rel, weight: 3 }]);
+      assert.ok(hb.splitData(read(theme.rel)).json.Planets.some((e) => e.PlanetType === made.rel && e.Weight === 3) && read(theme.rel).endsWith(tail));
+      hb.setThemeWeights(proj, made.rel, [{ theme: theme.rel, weight: null }]);
+      assert.deepStrictEqual(hb.splitData(read(theme.rel)).json, hb.splitData(themeBefore).json);
+    }
+    assert.throws(() => hb.splitData('type = X\n{ "a": 1 }\nstray'), "anything else after the JSON is still an error");
+    ok("the editor's asset ID comments: read, and kept when a type or theme is written");
 
     // the real project was only read
     assert.strictEqual(fs.readFileSync(path.join(realA, hb.TYPES_DIR, "Terrain_Type.hbdata"), "utf8"), realBefore);

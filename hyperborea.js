@@ -80,11 +80,14 @@ function absAsset(dir, rel) {
 const exists = (p) => { try { fs.accessSync(p); return true; } catch (e) { return false; } };
 
 // ---------- data files: "# comments", "type = X", then JSON ----------
+// The editor also writes comments after the JSON (the asset IDs of what it refers to). A line that starts with # is
+// always a comment: a JSON string can't hold a line break. Reading skips them; writing changes fields in the text itself,
+// so they stay.
 function splitData(text) {
   const m = /^type\s*=\s*(\S+)\s*$/m.exec(text);
   if (!m) throw new Error("not a Hyperborea data file (no type = line)");
   const bodyStart = m.index + m[0].length;
-  return { head: text.slice(0, m.index), type: m[1], json: JSON.parse(text.slice(bodyStart)), bodyStart };
+  return { head: text.slice(0, m.index), type: m[1], json: JSON.parse(text.slice(bodyStart).replace(/^[ \t]*#.*$/gm, "")), bodyStart };
 }
 function readData(abs) { return splitData(fs.readFileSync(abs, "utf8")); }
 
@@ -472,7 +475,7 @@ function createType(dir, t) {
     set("ScaleMin", jsonFloat(Math.min(+t.scaleMin, +t.scaleMax)));
     set("ScaleMax", jsonFloat(Math.max(+t.scaleMin, +t.scaleMax)));
   }
-  JSON.parse(body.slice(body.indexOf("{"))); // still valid
+  splitData(body); // still valid
   const head = `# Hyperborea data asset (PlanetType), made by the Derelict Empires Planet Studio from ${path.basename(tplRel)}.\n` +
     "# Edit it in the editor or by hand.\n";
   if (exists(abs)) backup(dir, abs);
@@ -519,7 +522,7 @@ function setThemeWeights(dir, typeRel, changes) {
       const brace = text.indexOf("{", d.bodyStart);
       out = text.slice(0, brace + 1) + `\n  "Planets": ${arr},` + text.slice(brace + 1);
     }
-    JSON.parse(out.slice(out.indexOf("{", d.bodyStart)));
+    splitData(out); // still valid
     backup(dir, abs);
     writeText(abs, out);
     done.push({ theme: c.theme, weight: want });
