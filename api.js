@@ -32,18 +32,20 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
   function defaultOutDir() {
     if (settings.outDir) return settings.outDir;
     // the Go exe's folder was Cellestial Bodies/planet: keep writing to its textures/Generated if it's there
-    let d = appDir;
-    for (let i = 0; i < 8; i++) {
-      const t = path.join(d, "Cellestial Bodies", "planet", "textures");
-      if (hb.exists(t)) return path.join(t, "Generated");
-      const up = path.dirname(d); if (up === d) break; d = up;
+    for (let d of [appDir, process.cwd()]) { // (process.cwd(): see project())
+      for (let i = 0; i < 8; i++) {
+        const t = path.join(d, "Cellestial Bodies", "planet", "textures");
+        if (hb.exists(t)) return path.join(t, "Generated");
+        const up = path.dirname(d); if (up === d) break; d = up;
+      }
     }
     return path.join(os.homedir(), "Documents", "Derelict Empires Planets");
   }
   function project() {
     const p = hb.resolveProject(settings.project);
     if (p) return p;
-    const g = hb.guessProject(appDir);
+    // (installed by the Tool Manager the app isn't near the project, but it's started in the Derelict Empires folder)
+    const g = hb.guessProject(appDir) || hb.guessProject(process.cwd());
     if (g) { settings.project = g; saveSettings(); }
     return g;
   }

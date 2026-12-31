@@ -193,6 +193,8 @@ node test/erosion.js     # (in npm test) erosion: valleys, lakes drain, coast an
 node test/provinces.js [template] [seed] [dir]  # Provinces: each on one side of the coast, the number asked for, sea ice as water, terrain types against the maps, following a new planet and climate, edits kept
 node test/ui.js [dir]    # drives the app with Playwright (borrowed from the Research Designer): layers, painting, masks, undo, save/open, exports; scratch project + profile
 npm run build-win        # then copy dist/...-win32-x64 over Tools/Derelict-Empires-Planet-Studio-6.0-win64
+npm run release          # build-win, zipped: dist/Derelict-Empires-Planet-Studio-<version>-win64.zip
+npm run release -- --publish --notes notes.md   # and published on GitHub, where the Tool Manager installs it from: bump the version in package.json, commit and push first
 node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
 ```
 
