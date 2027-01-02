@@ -146,7 +146,7 @@ function readTypes(dir) {
       const t = o ? { Name: o.TypeName, Description: o.Type_Describe, Material: o.PlanetMaterial, Mesh: o.PlanetMesh, CanBeMoon: o.bCanBeMoon,
         ScaleMin: o.ScaleRange ? o.ScaleRange.X : 1, ScaleMax: o.ScaleRange ? o.ScaleRange.Y : 1, BaseHazard: o.HazardRatingBase } : j;
       out.push({ rel, file: f, name: t.Name || f.replace(/_Type\.hbdata$/i, ""), describe: t.Description || "", material: t.Material || "",
-        mesh: t.Mesh || "", canBeMoon: !!t.CanBeMoon, scaleMin: t.ScaleMin ?? 1, scaleMax: t.ScaleMax ?? 1,
+        mesh: t.Mesh || "", profile: t.ProvinceProfile || "", canBeMoon: !!t.CanBeMoon, scaleMin: t.ScaleMin ?? 1, scaleMax: t.ScaleMax ?? 1,
         hazard: t.BaseHazard ?? 100, generated: /Planet (Randomizer|Studio)/.test(d.head), old: !!o });
     } catch (e) { out.push({ rel, file: f, name: f, error: e.message }); }
   }
@@ -554,4 +554,5 @@ module.exports = {
   TYPES_DIR, THEMES_DIR, TEX_DIR, MAT_DIR, COLONY_DIR,
   resolveProject, guessProject, assetsOf, absAsset, toRel, info, readTypes, readThemes, readGenerated, terrainList,
   safeName, materialText, atmosphereText, hasAtmosphere, ATMO_SHELL, ATMO_SUFFIX, readLevels, readStarLight, parseFlecsObject, writeMaterial, setTypeMaterial, createType, checkNewType, typeFileFor, setThemeWeights, splitData, backup, exists,
+  readData, setField, matchClose, writeText, listFiles, walk, jsonStr, jsonFloat, // terrain.js
 };

@@ -28,7 +28,10 @@ let fillA = 0.45, showCounties = true, showLabels = true, view = '2d';
 // ever). The editor still keeps its cells there, which its tools and borders work on. The old Unreal project rebuilds a
 // colony's provinces from their counties' centres, so files for it need them: oceanCounties.
 let oceanCounties = false;
-const countyless = p => !oceanCounties && !!p && /[_.\/](Deep)?Ocean$/.test(p.terrain || '');
+const countyless = p => !oceanCounties && !!p && isOcean(p.terrain || '');
+// terrain types by their path in colony files, with the ground each is found on (the Terrain tab)
+let KNOWN = new Map();
+const isOcean = t => /[_.\/](Deep)?Ocean$/.test(t) || /^(Deep)?Ocean$/.test((KNOWN.get(t) || {}).ground || '');
 
 const DEFAULT_STATE_ID = '00000000000000000000000000000000';
 
@@ -55,6 +58,8 @@ function provColor(id) {
   const f = n => { const k = (n + h * 12) % 12, a = s * Math.min(l, 1 - l); return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
   return [f(0), f(8), f(4)];
 }
+const colorOf = p => { const t = byTerrain && KNOWN.get(p.terrain); return t ? [1, 3, 5].map(i => parseInt(t.color.slice(i, i + 2), 16)) : byTerrain ? [90, 90, 90] : p.color; };
+let byTerrain = false;
 const newProv = (extra) => { const id = provinces.length; provinces.push(Object.assign({ id, name: '', terrain: '', color: provColor(id), deposits: [], state: null }, extra || {})); return id; };
 const newCounty = (prov, seed) => { const id = counties.length; counties.push({ id, prov, seed: seed || [1, 0, 0] }); return id; };
 const provOfCounty = c => (c >= 0 && counties[c]) ? counties[c].prov : -1;
@@ -399,13 +404,31 @@ function landTerrain(g) {
   if (g.bare > 0.45 && (g.T > 5 || g.lifeless)) return 'Desert';
   return 'Plains';
 }
+// A terrain set's pick for a province: its terrain found on that ground, or on the nearest ground it has one for; of
+// several, by weight. Those found anywhere are scattered over the land by their share. null: the set has nothing for it
+// (a sea, and no water in the set), so it gets what it would without a set.
+const NEAR = { Snow: ['Plains', 'Hills'], Jungle: ['Forests', 'Marsh', 'Plains'], Forests: ['Jungle', 'Plains'], Marsh: ['Plains', 'Forests', 'Jungle'], Desert: ['Plains', 'Hills'], Hills: ['Mountain', 'Plains', 'Desert'],
+  Mountain: ['Hills', 'Desert'], Plains: ['Forests', 'Desert', 'Hills'], Lava: ['Ocean', 'DeepOcean', 'Lake'], Lake: ['Ocean', 'DeepOcean'], Ocean: ['DeepOcean', 'Lake'], DeepOcean: ['Ocean', 'Lake'] };
+const WET = ['Lake', 'Ocean', 'DeepOcean', 'Lava'];
+function setPicker() {
+  const T = window.TERRAIN, set = T && T.info.sets.find(s => s.rel === T.planetSet()); if (!set) return null;
+  const all = set.entries.map(e => { const path = T.gamePath(e.terrain); return { path, w: e.weight, g: (KNOWN.get(path) || {}).ground }; }).filter(e => e.w > 0 && e.g);
+  const land = all.filter(e => !WET.includes(e.g)), any = land.filter(e => e.g === 'Anywhere'), sum = l => l.reduce((a, e) => a + e.w, 0);
+  const roll = (l, r) => { r *= sum(l); for (const e of l) if ((r -= e.w) < 0) return e.path; return l.length ? l[l.length - 1].path : null; };
+  return (kind, r1, r2) => {   // kind '': land of no known ground
+    const wet = WET.includes(kind);
+    if (!wet && any.length && r1 < sum(any) / sum(land)) return roll(any, r2);
+    for (const g of kind ? [kind, ...(NEAR[kind] || [])] : []) { const l = all.filter(e => e.g === g); if (l.length) return roll(l, r2); }
+    return wet ? null : roll(land.some(e => e.g !== 'Anywhere') ? land.filter(e => e.g !== 'Anywhere') : land, r2);
+  };
+}
 // kinds: which provinces are water, and which of those lakes, when generate() knows; else from the planet under them.
 // Planets made of plain layers have no climate: their land that isn't mountain goes by the template's name.
 function autoTerrain(onlyEmpty, kinds, ground) {
   if (!cls || cls.length !== N) { const a = window.getRegions ? window.getRegions(W) : null; cls = a && a.length === N ? a : null; }
   ground = ground || readGround();
   const d = derive(), biome = (window.getBiome ? window.getBiome() : '') || '', cover = ground.cover;
-  const R = rng((+$('pgSeed').value | 0) + 99);
+  const R = rng((+$('pgSeed').value | 0) + 99), R2 = rng((+$('pgSeed').value | 0) + 177), fromSet = setPicker();
   const landPick = () => {
     const pick = arr => arr[Math.floor(R() * arr.length)];
     if (/Desert/.test(biome)) return pick(['Desert', 'Desert', 'Desert', 'Hills']);
@@ -429,17 +452,18 @@ function autoTerrain(onlyEmpty, kinds, ground) {
   const lifeless = !!cover && !sum.some(s => s.trees + s.grass + s.wet > 0);
   for (const p of provinces) {
     if (!p) continue;
-    const random = landPick(); if (onlyEmpty && p.terrain) continue;
+    const random = landPick(), r1 = R2(), r2 = R2(); if (onlyEmpty && p.terrain) continue;
     const s = sum[p.id], hist = s.hist, tot = s.tot || 1, g = { lifeless };
     for (const q of ['mtn', ...KEYS]) g[q] = s[q] / (s.land || 1);
     const water = kinds ? kinds.wet[p.id] : (hist[2] + hist[3] + hist[5] + hist[6]) / tot;
-    let name;
-    if (hist[5] / tot > 0.5) name = TERRAINS.some(t => /DA_Terrain_Lava/.test(t)) ? 'Lava' : 'Ocean';
+    let name, kind;
+    if (hist[5] / tot > 0.5) kind = 'Lava', name = TERRAINS.some(t => /DA_Terrain_Lava/.test(t)) ? 'Lava' : 'Ocean';
     else if (water > 0.5) {
-      const small = kinds ? kinds.lake[p.id] : d.pArea[p.id] / (d.totalArea || 1) < 0.006 && ![...d.pAdj[p.id].keys()].some(q => { const pq = provinces[q]; return pq && /Ocean/.test(pq.terrain); });
+      const small = kinds ? kinds.lake[p.id] : d.pArea[p.id] / (d.totalArea || 1) < 0.006 && ![...d.pAdj[p.id].keys()].some(q => { const pq = provinces[q]; return pq && isOcean(pq.terrain || ''); });
       name = small ? 'Lake' : hist[3] > hist[2] + hist[6] ? 'DeepOcean' : 'Ocean';
     } else { name = cover || g.mtn > 0.25 ? landTerrain(g) : random; }
-    p.terrain = terrainPath(name) || p.terrain;
+    if (!kind) kind = water > 0.5 ? name : g.mtn <= 0.25 && (g.snow > 0.5 || hist[4] / (s.land || 1) > 0.5) ? 'Snow' : cover || g.mtn > 0.25 ? name : '';
+    p.terrain = (fromSet && fromSet(kind, r1, r2)) || terrainPath(name) || p.terrain;
   }
 }
 
@@ -822,7 +846,7 @@ function renderOverlay() {
   if (cv.width !== w || cv.height !== H * scale) { cv.width = w; cv.height = H * scale; }
   for (let i = 0; i < N; i++) { const p = provOfCounty(county[i]); ovLab[i * 2] = county[i]; ovLab[i * 2 + 1] = provinces[p] ? p : -1; }
   const rows = Math.max(1, Math.ceil(provinces.length / 1024)), cols = new Uint8Array(rows * 4096);
-  provinces.forEach((p, i) => { if (p) cols.set([...p.color, countyless(p) ? 128 : 255], i * 4); });
+  provinces.forEach((p, i) => { if (p) cols.set([...colorOf(p), countyless(p) ? 128 : 255], i * 4); });
   gl.activeTexture(gl.TEXTURE0); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32I, W, H, 0, gl.RG_INTEGER, gl.INT, ovLab);
   gl.activeTexture(gl.TEXTURE1); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1024, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, cols);
   ovLine = lineWidth();
@@ -1034,7 +1058,7 @@ function refreshPanels() {
     if (!q || !d.pCounties[q.id].length) continue;
     const row = document.createElement('div'); row.className = 'prow' + (q.id === selProv ? ' on' : '');
     const t = q.terrain ? q.terrain.split('.').pop().replace('DA_Terrain_', '') : '—';
-    row.innerHTML = `<span class="sw2" style="background:rgb(${q.color.join(',')})"></span><b>${q.id}</b><span class="nm">${q.name || ''}</span><span class="tt">${t}</span><span class="cc">${countyless(q) ? '—' : d.pCounties[q.id].length}</span>`;
+    row.innerHTML = `<span class="sw2" style="background:rgb(${colorOf(q).join(',')})"></span><b>${q.id}</b><span class="nm">${q.name || ''}</span><span class="tt">${t}</span><span class="cc">${countyless(q) ? '—' : d.pCounties[q.id].length}</span>`;
     row.onclick = () => { selProv = q.id; selCounty = -1; changed(true); };
     list.appendChild(row);
   }
@@ -1058,6 +1082,7 @@ function buildUI() {
     <div class="row" style="grid-template-columns:96px 1fr"><label>Relax passes</label><input type="number" id="pgLloyd" value="2" min="0" max="10"></div>
     <div class="row" style="grid-template-columns:96px 1fr" title="Lakes and islands smaller than this share of the planet's surface join the province around them"><label>Min lake/isle %</label><input type="number" id="pgMinBody" value="0.1" min="0" max="5" step="0.05"></div>
     <div class="row" title="How far county and province borders wander: 0 is straight lines, 1 the most ragged"><label>Border detail</label><input type="range" id="pgDetail" min="0" max="1" step="0.05" value="0.6"><output id="pgDetailO">0.60</output></div>
+    <div class="row" style="grid-template-columns:96px 1fr" title="Which terrain types this planet's provinces get, and how common each is: made on the Terrain tab, and saved with the planet"><label>Terrain set</label><select id="pgSet"></select></div>
     <label class="chk"><input type="checkbox" id="pgAware" checked> Follow coastlines (land/sea provinces separate)</label>
     <label class="chk" title="Off: ocean provinces have no counties, on screen or in saved files. Hyperborea is fine with that; the old Unreal project rebuilds provinces from their counties, so turn it on before saving a file for it"><input type="checkbox" id="pgOceanC"> Counties in oceans (for Unreal files)</label>
     <div class="btns full"><button class="primary big" id="pgGo">Generate</button></div>
@@ -1091,6 +1116,7 @@ function buildUI() {
   <section><h2>Display</h2>
     <div class="row"><label>Overlay</label><input type="range" id="pFill" min="0" max="1" step="0.01" value="0.45"><output id="pFillO">0.45</output></div>
     <label class="chk"><input type="checkbox" id="pShowC" checked> Show county borders</label>
+    <label class="chk" title="Each province in its terrain type's map colour (Terrain tab)"><input type="checkbox" id="pByT"> Colour by terrain</label>
     <label class="chk"><input type="checkbox" id="pShowL" checked> Show province labels</label>
     <div class="row" style="grid-template-columns:1fr auto"><input type="text" id="pBgPath" placeholder="Background texture (.tga/.png), blank = current planet"><button id="pBgLoad">Load</button></div>
     <div class="btns full"><button id="pView2d" class="on">2D map</button><button id="pView3d">3D globe</button><button id="pFit">Fit</button></div>
@@ -1138,6 +1164,8 @@ function buildUI() {
   $('pcTerrain').onclick = async () => { push(); if (!cls || cls.length !== N) cls = await fetchMask(); autoTerrain(false); changed(); status('Terrain assigned from the current planet'); };
   $('pFill').oninput = e => { fillA = +e.target.value; $('pFillO').textContent = fillA.toFixed(2); renderOverlay(); };
   $('pShowC').onchange = e => { showCounties = e.target.checked; renderOverlay(); };
+  $('pByT').onchange = e => { byTerrain = e.target.checked; renderOverlay(); refreshPanels(); };
+  $('pgSet').onchange = e => window.TERRAIN.setPlanetSet(e.target.value);
   $('pShowL').onchange = e => { showLabels = e.target.checked; draw2D(); };
   $('pBgLoad').onclick = async () => {
     const path = $('pBgPath').value.trim();
@@ -1210,13 +1238,31 @@ document.addEventListener('keydown', e => {
 }, true);
 document.addEventListener('keyup', e => { if (e.code === 'Space') spaceDown = false; });
 
+// the project's terrain types and sets, when they're read or change (the Terrain tab)
+function syncSets() { $('pgSet').innerHTML = window.TERRAIN.setOptions(window.TERRAIN.planetSet(), 'None (all terrain types)'); $('pgSet').value = window.TERRAIN.planetSet(); }
+function useTerrains(list) {
+  TERRAINS = list; KNOWN = new Map(window.TERRAIN.info.terrains.map(t => [window.TERRAIN.gamePath(t.rel), t]));
+  const label = t => (KNOWN.get(t) || {}).name || t.split('.').pop().replace('DA_Terrain_', ''), sel = $('pSelTerrain'), was = sel.value;
+  sel.innerHTML = '<option value="">— none —</option>'; for (const t of TERRAINS) sel.add(new Option(label(t), t)); sel.value = was;
+  syncSets();
+}
+window.addEventListener('terrains', async () => {
+  if (!$('pgSet')) return;
+  try { useTerrains((await window.api('/api/prov/info')).terrains || []); } catch (e) { log('✖ ' + e.message, 'err'); return; }
+  if (PV.active) { await followPlanet(); changed(true); }
+});
+window.addEventListener('terrainset', () => {
+  if (!$('pgSet')) return; syncSets();
+  if (!PV.active) return;
+  if (genMask) followPlanet(); else status('This layout is edited or loaded, so its terrain stays: "Auto-assign terrain from planet" applies the set');
+});
+
 PV.init = async function () {
   buildUI(); setup2D();
   setField(512, 256);
   try {
     const info = await window.api('/api/prov/info');
-    TERRAINS = info.terrains || [];
-    const sel = $('pSelTerrain'); sel.innerHTML = '<option value="">— none —</option>' + TERRAINS.map(t => `<option value="${t}">${t.split('.').pop().replace('DA_Terrain_', '')}</option>`).join('');
+    useTerrains(info.terrains || []);
     if (info.colonyDir) {
       const l = await window.api('/api/prov/list', { Dir: info.colonyDir });
       $('pFiles').innerHTML = '<option value="">— colony files in project —</option>' + (l.files || []).map(f => `<option value="${f}">${f.split(/[\\/]/).pop()}</option>`).join('');

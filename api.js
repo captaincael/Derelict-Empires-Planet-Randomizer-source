@@ -8,6 +8,7 @@ const { normalizeParams } = require("./engine/gen");
 const images = require("./engine/images");
 const colony = require("./colony");
 const hb = require("./hyperborea");
+const terrain = require("./terrain");
 const ue = require("./ue");
 const docfile = require("./docfile");
 
@@ -49,6 +50,8 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
     if (g) { settings.project = g; saveSettings(); }
     return g;
   }
+
+  function needProject() { const p = project(); if (!p) throw new Error("No Hyperborea project: pick one in the Hyperborea tab"); return p; }
 
   // Maps from the window (the layer compositor renders them and stages them here, strip by strip): key -> {W, H, rgb}
   let staged = null;
@@ -106,6 +109,7 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
     // what would stop the type step: found before spending seconds on the textures
     if (t.mode === "create") hb.checkNewType(dir, t);
     if (t.mode === "assign" && !(t.type && hb.exists(hb.absAsset(dir, t.type)))) throw new Error("No planet type " + (t.type || "chosen"));
+    if (t.mode !== "none" && t.terrainSet) terrain.checkAssign(dir, [{ type: t.mode === "assign" ? t.type : t.template || "", set: t.terrainSet }]);
     const texRel = `${hb.TEX_DIR}/${name}`, texAbs = hb.absAsset(dir, texRel);
     const replaced = hb.exists(texAbs);
     if (replaced && !req.overwrite) { const e = new Error(`${texRel} already exists`); e.code = "EXISTS"; throw e; }
@@ -132,6 +136,7 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
     if (t.mode === "assign" && t.type && out.material) out.type = hb.setTypeMaterial(dir, t.type, out.material);
     if (t.mode === "create" && out.material) out.type = hb.createType(dir, Object.assign({}, t, { material: out.material }));
     if (out.type && t.themes && t.themes.length) out.themes = hb.setThemeWeights(dir, out.type.rel, t.themes);
+    if (out.type && t.terrainSet) out.terrainSet = terrain.assign(dir, [{ type: out.type.rel, set: t.terrainSet }]).length ? t.terrainSet : "";
     log(`Hyperborea: ${name} -> ${toRelSafe(assets, texAbs)}` + (out.material ? `, ${out.material}` : "") + (out.type ? `, ${out.type.rel}` : ""));
     return out;
   }
@@ -279,6 +284,15 @@ function createApi({ pool, settings, saveSettings, appDir, openPath, log = () =>
       const mime = /\.jpe?g$/i.test(p) ? "image/jpeg" : "image/png"; // the window scales it
       return { data: `data:${mime};base64,` + fs.readFileSync(p).toString("base64") };
     },
+
+    // ---- terrain types and sets ----
+    "/api/terrain/info": () => terrain.info(project()),
+    "/api/terrain/saveType": (r) => terrain.saveType(needProject(), r),
+    "/api/terrain/saveSet": (r) => terrain.saveSet(needProject(), r),
+    "/api/terrain/assign": (r) => ({ done: terrain.assign(needProject(), r.changes) }),
+    "/api/terrain/remove": (r) => terrain.remove(needProject(), r.rel),
+    "/api/terrain/addIcon": (r) => terrain.addIcon(needProject(), r.path),
+    "/api/terrain/icon": (r) => { const p = hb.absAsset(needProject(), r.rel); return { data: /\.(png|jpe?g|webp|tga)$/i.test(p) && hb.exists(p) ? imageURL(p) : "" }; },
 
     // ---- Hyperborea ----
     "/api/hb/info": () => Object.assign(hb.info(project()), { settingsProject: settings.project || "" }),

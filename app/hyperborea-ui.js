@@ -100,6 +100,9 @@ function build() {
       <label class="chk"><input type="checkbox" id="hbTMoon"> Can be a moon</label>
       <div class="hint">Traits, resources, provinces and mesh come from the type it's copied from.</div>
     </div>
+    <div id="hbSetWrap" class="hidden">
+      <div class="row" style="grid-template-columns:70px 1fr" title="The terrain the type's provinces roll from: made on the Terrain tab"><label>Terrain set</label><select id="hbSet"></select></div>
+    </div>
     <div id="hbThemesWrap" class="hidden" style="margin-top:8px">
       <h2 style="margin:6px 0">Spawns in themes (weight)</h2>
       <div class="themes" id="hbThemes"></div>
@@ -173,6 +176,8 @@ ${CLOUD_ROWS}
   $('hbMode').value = LS.get('hbMode') || 'none';
   $('hbMode').onchange = () => { LS.set('hbMode', $('hbMode').value); syncType(); };
   $('hbAssignType').onchange = () => { LS.set('hbAssignType', $('hbAssignType').value); syncType(); };
+  $('hbSet').onchange = () => window.TERRAIN.setPlanetSet($('hbSet').value);
+  for (const e of ['terrains', 'terrainset']) window.addEventListener(e, syncSet);
   $('hbTTpl').onchange = () => fillFromTemplate();
   $('hbTName').oninput = () => { $('hbTFile').placeholder = ($('hbTName').value.replace(/[^A-Za-z0-9_\- ]+/g, '').trim().replace(/ /g, '_') || '(from the name)') + '_Type.hbdata'; };
 
@@ -248,13 +253,14 @@ const safe = n => String(n || '').replace(/[^A-Za-z0-9_\- ]+/g, '').trim().repla
 async function refresh(quiet) {
   try { INFO = await api('/api/hb/info', {}); }
   catch (e) { INFO = null; if (!quiet) log('✖ ' + e.message, 'err'); }
+  if (!quiet && window.TERRAIN) window.TERRAIN.refresh(); // (the project may be another one)
   if (window.reloadLevels) window.reloadLevels(); // the preview's lighting comes from the project's levels
   render();
 }
 async function pickProject() {
   const p = await window.native.pickFolder({title: 'Hyperborea project folder (the one with the .hbproject)', defaultPath: INFO && INFO.project || undefined});
   if (!p) return;
-  try { INFO = await api('/api/hb/setProject', {path: p}); log('Project: ' + INFO.project, 'ok'); await refresh(true); }
+  try { INFO = await api('/api/hb/setProject', {path: p}); log('Project: ' + INFO.project, 'ok'); await refresh(); }
   catch (e) { log('✖ ' + e.message, 'err'); }
 }
 
@@ -350,7 +356,15 @@ function themeChanges(host, before) {
   return out;
 }
 
+// the planet's own terrain set, as on the Terrain tab
+function syncSet() {
+  const mode = $('hbMode').value;
+  $('hbSetWrap').classList.toggle('hidden', mode === 'none');
+  $('hbSet').innerHTML = window.TERRAIN.setOptions(window.TERRAIN.planetSet(), mode === 'create' ? 'As the type it\'s copied from' : 'Leave the type\'s own');
+  $('hbSet').value = window.TERRAIN.planetSet();
+}
 function syncType() {
+  syncSet();
   if (!INFO || !INFO.ok) return;
   const mode = $('hbMode').value;
   $('hbAssign').classList.toggle('hidden', mode !== 'assign');
@@ -412,10 +426,10 @@ function typeRequest(batch) {
   const mode = batch ? 'none' : $('hbMode').value;
   if (mode === 'assign') {
     const rel = $('hbAssignType').value;
-    return {mode, type: rel, themes: themeChanges($('hbThemes'), weightsOf(rel))};
+    return {mode, type: rel, terrainSet: window.TERRAIN.planetSet(), themes: themeChanges($('hbThemes'), weightsOf(rel))};
   }
   if (mode === 'create') {
-    return {mode, name: $('hbTName').value.trim(), file: $('hbTFile').value.trim(), template: $('hbTTpl').value,
+    return {mode, terrainSet: window.TERRAIN.planetSet(), name: $('hbTName').value.trim(), file: $('hbTFile').value.trim(), template: $('hbTTpl').value,
       describe: $('hbTDesc').value.trim() || null, scaleMin: $('hbTSMin').value, scaleMax: $('hbTSMax').value,
       hazard: $('hbTHaz').value, canBeMoon: $('hbTMoon').checked, themes: themeChanges($('hbThemes'), {})};
   }
@@ -437,6 +451,7 @@ async function exportPlanet(name, opt = {}) {
       if (r.material) bits.push(base(r.material));
       if (r.atmosphere) bits.push(base(r.atmosphere));
       if (r.type) bits.push((type.mode === 'create' ? 'new type ' : 'type ') + base(r.type.rel));
+      if (r.terrainSet) bits.push('terrain set ' + window.TERRAIN.setName(r.terrainSet));
       if (r.themes && r.themes.length) bits.push(r.themes.length + ' theme(s)');
       log(`✔ ${r.name}: ${bits.join(' · ')}  (${(r.ms / 1000).toFixed(1)} s)` + (r.replaced ? '\n  replaced an earlier export: restart the Hyperborea editor to see the new textures' : ''), 'ok');
       return r;
@@ -461,7 +476,7 @@ async function exportCurrent() {
   btns.forEach(b => { b.disabled = true; b.dataset.t = b.textContent; b.textContent = 'Exporting…'; });
   try {
     const r = await exportPlanet($('name').value);
-    if (r) { await refresh(true); if (r.type && $('hbMode').value === 'create') { $('hbMode').value = 'assign'; LS.set('hbMode', 'assign'); $('hbAssignType').value = r.type.rel; LS.set('hbAssignType', r.type.rel); syncType(); } }
+    if (r) { await refresh(true); window.TERRAIN.refresh(); if (r.type && $('hbMode').value === 'create') { $('hbMode').value = 'assign'; LS.set('hbMode', 'assign'); $('hbAssignType').value = r.type.rel; LS.set('hbAssignType', r.type.rel); syncType(); } }
   } finally { btns.forEach(b => { b.disabled = !(INFO && INFO.ok); b.textContent = b.dataset.t; }); }
 }
 

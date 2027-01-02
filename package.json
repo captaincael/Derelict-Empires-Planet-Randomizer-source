@@ -1,14 +1,14 @@
 {
   "name": "derelict-empires-planet-studio",
   "productName": "Derelict Empires Planet Studio",
-  "version": "6.0.0",
+  "version": "6.1.0",
   "description": "Derelict Empires Planet Studio: planets for Derelict Empires built from Earth data and edited as layers (basecolor, normal, ORM, emissive, clouds) with province layouts; exports straight into a Hyperborea project as textures, a material and planet types. Grown from the Go Planet Texture Randomizer (v5).",
   "main": "main.js",
   "author": "captaincael",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "test": "node test/engine.js && node test/hyperborea.js && node test/render.js && node test/docfile.js && node test/priors.js && node test/icogrid.js && node test/drainage.js && node test/erosion.js",
+    "test": "node test/engine.js && node test/hyperborea.js && node test/terrain.js && node test/render.js && node test/docfile.js && node test/priors.js && node test/icogrid.js && node test/drainage.js && node test/erosion.js",
     "parity": "node test/parity.js",
     "build-win": "electron-packager . \"Derelict Empires Planet Studio\" --platform=win32 --arch=x64 --icon=icon.ico --out=dist --overwrite --ignore=^/dist --ignore=^/test --ignore=^/node_modules --ignore=^/scripts --ignore=^/.git --ignore=^/.idea",
     "release": "npm run build-win && node scripts/release.js"

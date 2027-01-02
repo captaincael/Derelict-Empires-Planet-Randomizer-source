@@ -128,7 +128,7 @@ function beforeChange(key) {
 function undoRedo(from, to) {
   const e = from.pop(); if (!e) return;
   lastKey = '';
-  if (e.kind === 'doc') { const now = JSON.stringify(doc); doc = JSON.parse(e.state); e.state = now; if (window.HB) window.HB.useAtmosphere(doc.atmosphere); }
+  if (e.kind === 'doc') { const now = JSON.stringify(doc); doc = JSON.parse(e.state); e.state = now; if (window.HB) window.HB.useAtmosphere(doc.atmosphere); if (window.TERRAIN) window.TERRAIN.docChanged(); }
   else { const l = doc.layers.find(x => x.id === e.layer) || {id: e.layer}; comp.applyPixels(l, e.entry, from === hist ? 'before' : 'after'); }
   to.push(e);
   if (!doc.layers.some(l => l.id === selId)) selId = doc.layers.length ? doc.layers[doc.layers.length - 1].id : null;

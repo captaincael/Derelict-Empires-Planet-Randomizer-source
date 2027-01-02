@@ -1,4 +1,4 @@
-# Derelict Empires Planet Studio 6.0 (Electron)
+# Derelict Empires Planet Studio 6.1 (Electron)
 
 Until 6.0 it was the Derelict Empires Planet Randomizer. It began as the Go Planet Texture Randomizer (v5, source in `Cellestial Bodies/planet/PlanetTextureRandomizer_src`), remade as a desktop app.
 It no longer needs a console window or a browser.
@@ -124,6 +124,16 @@ Any point on the sphere falls exactly in one lattice triangle, whose weights int
 - **Provinces tab:** land and sea come from the layers' regions, and every province is on one side of the coast: the number you ask for is shared out over the continents, seas, lakes and islands by area, with water provinces 1.75 times the size of land ones. County and province borders are ragged: counties are a fractal jittered Voronoi partition on the sphere (after boristhebrave.com; **Border detail** 0 is straight, 1 the article's), drawn as thin smooth lines on the flat map and the globe. Ocean and DeepOcean provinces have no counties: saved files leave them out and give those pixels county -1 (their province stays), which Hyperborea accepts; Counties is the number for a whole surface, so land gets its share of it. The old Unreal project rebuilds a colony's provinces from their counties' centres and would lose the oceans: turn on "Counties in oceans" before saving a file for it. Ice over water counts as water; a frozen-solid sea counts as land. Lakes and islands under "Min lake/isle %" of the surface join what surrounds them. Terrain types come from the ground under each province: Mountain over 35% mountain ground and Hills over 25%, else Marsh, Forests, Jungle, Desert or Plains by the land cover drawn there (snow is Plains; planets made of plain layers go by the template's name). A layout you haven't edited is made again when the planet's coastline or mountains change, and its terrain follows the climate; an edited or loaded one is kept. Colony files come from the project's `data/colony_import`, and the terrain list from `data/Colony_Management/Terrain`.
 - **The old generator:** it stays in `engine/` with its parity test (`test/parity.js`, byte-identical with the Go v5 exe). It is used only to open old `_params.json` files.
 
+## Terrain types and sets (the Terrain tab)
+The tab edits the game's own files, in the project's `data/Colony_Management/Terrain/`:
+
+- **Terrain types** (`DA_Terrain_<Id>`, `DE::TerrainType`): name, description, picture, whether it can be built on or crossed, people, building tags, combat width, entrenchment, raw goods. **+ New type** copies one. The Id is fixed once made, because buildings and colony files refer to it.
+- **Terrain sets** (`DA_TileTerrainSet_<Name>`, `DE::TerrainTypeSet`): which terrains a planet has, by weight. **+ New set** starts from the weights of a planet class in the design note "Tile Terrain Types", or from a copy of a set.
+- **This planet: Terrain set** is saved in the `.dplanet` (`doc.terrainSet`). The Provinces tab then gives provinces the set's terrains by the ground under them: each type has a **Found on** ground (snow and ice, mountains, wetland, ...), the nearest ground stands in for one the set has nothing for, several on one ground go by weight, and "Anywhere on land" ones are scattered by their share. If the set has no water terrain, seas stay Ocean. With no set, terrain is assigned as before. **Colour by terrain** on the Provinces tab shows it. Export to Hyperborea gives the set to the planet type it creates or changes.
+- **Planet types in the game:** which set each planet type's provinces roll from. A planet type gets its set through its province profile, which types share, so a shared profile is never edited: the type moves to a profile that differs only in its set, made if there is none (`Provinces_<Set>`).
+- **Found on** and the map colour aren't the game's: they're in the project's `Config/PlanetStudio_Terrain.json`.
+- Deleting is refused while a data file, colony file or level still uses the type or set. Changed and deleted files are backed up first, as for exports.
+
 ## The 3D preview: the Hyperborea engine's render
 The 3D view draws the planet as the engine does in a galaxy level. `app/engine-render.js` ports each part from the engine's source.
 
@@ -182,6 +192,8 @@ npm start                # run from source
 npm test                 # old engine, Hyperborea export (scratch copy of the project), material compiler, .dplanet format
 node test/parity.js      # pixel parity with Cellestial Bodies/planet/PlanetTextureRandomizer_v5.exe (no browser opens)
 node test/civ.js [dir]        # the Civilisation generator: the button, Earth's built and farmed shares, by climate, cities on rivers (in the shader's river, the CPU's noise against the GPU's, 0 = as before), the presets, Cancel, save
+node test/terrain.js     # (in npm test) terrain types and sets: unchanged saves write the same bytes, new ones, sets for planet types, deleting
+node test/terrain-ui.js [dir] # the Terrain tab: a new type and set, on the planet, its provinces, undo, planet types, export, save/open
 node test/planet.js [dir]     # the Planet menu: one press, the climate (Earth-like numbers), tilt, presets, Randomize, Cancel, save/open, strip exports, Topobathy migration
 node test/topobathy.js [dir]  # the planet's elevation: land share, dry worlds, fluids, the land guide, undo, save/open
 node test/priors.js      # (in npm test) the Earth priors and the climate curves
@@ -207,6 +219,7 @@ node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
 - `api.js`: every call the window makes, under the Go server's old endpoint names; exports write the maps the window rendered (`/api/stage`)
 - `docfile.js`: the `.dplanet` format
 - `hyperborea.js`: the project side
+- `terrain.js`: the project's terrain types and sets
 - `colony.js`: colony JSON
 - `ue.js`: the UE5 link
 - `main.js`, `preload.js`: Electron
@@ -221,4 +234,5 @@ node scripts/make-icon.js  # re-render icon.png / icon.ico with the generator
   - `data/`: the Earth priors and the GEBCO detail atlas.
   - `engine-render.js`: the engine's render (graph compiler, PBS, sky, tone mapping).
   - `hyperborea-ui.js`: the Hyperborea tab.
+  - `terrain-ui.js`: the Terrain tab.
   - `provinces.js`: from the Go version.
